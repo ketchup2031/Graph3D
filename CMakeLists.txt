@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 project(Graph3D VERSION 0.3.0 LANGUAGES CXX)
 
-find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Network)
 if(Qt6_VERSION VERSION_GREATER_EQUAL 7)
     message(FATAL_ERROR "Graph3D requires Qt 6")
 endif()
@@ -51,7 +51,7 @@ qt_add_resources(graph3d_drawing drawing_fonts PREFIX "/" FILES
 set_target_properties(graph3d_drawing PROPERTIES CXX_EXTENSIONS OFF)
 target_link_libraries(graph3d_drawing PUBLIC graph3d_geometry Qt6::Gui PRIVATE TKHLR TKG3d TKTopAlgo TKGeomBase TKPrim TKBO)
 
-add_library(graph3d_io STATIC src/io/FileIO.cpp src/io/ProjectIO.cpp src/io/LinkedComponents.cpp src/io/PortableAssembly.cpp src/io/Exchange.cpp src/io/StructuredExchange.cpp src/io/DraftIO.cpp src/io/DxfIO.cpp src/io/DwgIO.cpp src/io/ModelViewsIO.cpp src/io/AssemblyDrawingIO.cpp src/io/SpecificationIO.cpp src/io/FlatDrawing.cpp)
+add_library(graph3d_io STATIC src/io/FileIO.cpp src/io/ProjectIO.cpp src/io/LinkedComponents.cpp src/io/PortableAssembly.cpp src/io/Exchange.cpp src/io/StructuredExchange.cpp src/io/DraftIO.cpp src/io/DxfIO.cpp src/io/DwgIO.cpp src/io/ModelViewsIO.cpp src/io/AssemblyDrawingIO.cpp src/io/SpecificationIO.cpp src/io/FlatDrawing.cpp src/io/BatchExport.cpp)
 set_target_properties(graph3d_io PROPERTIES CXX_EXTENSIONS OFF)
 target_link_libraries(graph3d_io PUBLIC graph3d_document Qt6::Core
     PRIVATE graph3d_drawing TKDESTEP TKDEIGES TKDESTL TKXCAF TKLCAF TKXSBase TKMesh TKTopAlgo)
@@ -68,7 +68,12 @@ if(WIN32)
         PROPERTIES OBJECT_DEPENDS "${GRAPH3D_ICON}")
     target_sources(Graph3D PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/Graph3D.rc")
 endif()
+add_library(graph3d_model_tools STATIC src/mcp/ModelTools.cpp)
+set_target_properties(graph3d_model_tools PROPERTIES CXX_EXTENSIONS OFF)
+target_link_libraries(graph3d_model_tools PUBLIC graph3d_document PRIVATE graph3d_io graph3d_drawing Qt6::Gui TKTopAlgo TKGeomBase)
+
 add_library(graph3d_ui STATIC src/gui/DocumentWindow.cpp src/gui/DocumentWindow.h src/gui/MainWindow.cpp src/gui/SketchEditor.cpp
+    src/gui/AiChatDock.cpp src/gui/AiChatDock.h src/ai/ChatPlan.cpp
     src/gui/SketchEditor.h src/gui/PropertyPanel.cpp src/gui/PropertyPanel.h src/gui/DrawingDialog.cpp
     src/gui/TransformEditor.cpp src/gui/AdvancedDialog.cpp
     src/gui/AssemblyDialog.cpp src/gui/AssemblyMotion.cpp src/gui/FastenerDialog.cpp src/gui/SpecificationWindow.cpp src/gui/SheetMetalDialog.cpp
@@ -86,15 +91,15 @@ qt_add_resources(graph3d_ui interface_language PREFIX "/" FILES
     resources/translations/ru.json resources/translations/de.json resources/translations/es.json)
 set_target_properties(graph3d_ui PROPERTIES AUTOMOC ON CXX_EXTENSIONS OFF)
 target_link_libraries(graph3d_ui PUBLIC Qt6::Widgets graph3d_document
-    PRIVATE graph3d_io graph3d_drawing TKV3d TKOpenGl TKService)
+    PRIVATE graph3d_model_tools graph3d_io graph3d_drawing Qt6::Network TKV3d TKOpenGl TKService)
 target_link_libraries(Graph3D PRIVATE graph3d_ui)
 
-add_executable(graph3d-mcp src/mcp/main.cpp src/mcp/ModelTools.cpp)
+add_executable(graph3d-mcp src/mcp/main.cpp)
 set_target_properties(graph3d-mcp PROPERTIES CXX_EXTENSIONS OFF)
 target_compile_definitions(graph3d-mcp PRIVATE GRAPH3D_VERSION="${PROJECT_VERSION}")
-target_link_libraries(graph3d-mcp PRIVATE graph3d_io graph3d_drawing Qt6::Gui TKTopAlgo TKGeomBase)
+target_link_libraries(graph3d-mcp PRIVATE graph3d_model_tools graph3d_io Qt6::Gui)
 
-add_executable(graph3d-cli src/app/CommandLine.cpp src/io/BatchExport.cpp src/io/ExchangeReport.cpp)
+add_executable(graph3d-cli src/app/CommandLine.cpp src/io/ExchangeReport.cpp)
 set_target_properties(graph3d-cli PROPERTIES CXX_EXTENSIONS OFF)
 target_compile_definitions(graph3d-cli PRIVATE GRAPH3D_VERSION="${PROJECT_VERSION}")
 target_link_libraries(graph3d-cli PRIVATE graph3d_io graph3d_drawing Qt6::Gui TKTopAlgo TKGeomBase TKBO)
@@ -104,7 +109,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     install(TARGETS Graph3D graph3d-mcp graph3d-cli RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
     install(FILES packaging/linux/graph3d.desktop DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/applications")
     install(FILES resources/icons/graph3d.png DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/icons/hicolor/512x512/apps")
-    install(FILES THIRD_PARTY_NOTICES.md docs/mcp.md docs/automation.md resources/fonts/DejaVu-LICENSE.txt resources/fonts/Graph3DTechnical-OFL.txt DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/doc/graph3d")
+    install(FILES THIRD_PARTY_NOTICES.md docs/mcp.md docs/automation.md docs/ai-chat.md resources/fonts/DejaVu-LICENSE.txt resources/fonts/Graph3DTechnical-OFL.txt DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/doc/graph3d")
     install(DIRECTORY examples/ DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/graph3d/examples" FILES_MATCHING PATTERN "*.graph3d")
     install(FILES examples/mcp/openai_client.py examples/mcp/http_gateway.py examples/mcp/requirements.txt
         DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/graph3d/examples/mcp")
@@ -125,6 +130,12 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(ai_chat_test tests/gui/AiChatTest.cpp)
+    set_target_properties(ai_chat_test PROPERTIES CXX_EXTENSIONS OFF)
+    target_link_libraries(ai_chat_test PRIVATE graph3d_ui graph3d_io Qt6::Network TKTopAlgo)
+    add_test(NAME ai_chat COMMAND ai_chat_test "${CMAKE_CURRENT_SOURCE_DIR}/examples/bushing-family.graph3d")
+    set_tests_properties(ai_chat PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 100)
+
     add_executable(automation_test tests/io/AutomationTest.cpp)
     set_target_properties(automation_test PROPERTIES CXX_EXTENSIONS OFF)
     target_link_libraries(automation_test PRIVATE graph3d_io graph3d_drawing TKTopAlgo)

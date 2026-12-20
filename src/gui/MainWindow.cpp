@@ -2,6 +2,7 @@
 #include "gui/DocumentWindow.h"
 
 #include "gui/AdvancedDialog.h"
+#include "gui/AiChatDock.h"
 #include "gui/AssemblyDialog.h"
 #include "gui/DraftWindow.h"
 #include "gui/DrawingDialog.h"
@@ -220,6 +221,7 @@ bool MainWindow::newProject()
     if (!confirmSave() || !showWorkspace()) {
         return false;
     }
+    if (aiChat_) { aiChat_->resetConversation(); }
     document_ = document::Document{};
     projectPath_.clear();
     savedRevision_ = document_.revision();
@@ -233,6 +235,32 @@ void MainWindow::showMouseControls()
 {
     QMessageBox::information(this, tr("Mouse controls"),
         tr("Left click: select a body\nRight drag: orbit\nMiddle drag: pan\nWheel: zoom\nF: fit all"));
+}
+
+void MainWindow::showAiChat()
+{
+    if (pages_->currentWidget() != viewport_ || pendingMachining_) {
+        report(tr("Finish the current operation before opening the AI chat."));
+        return;
+    }
+    if (!aiChat_) {
+        aiChat_ = new AiChatDock(this, [this] {
+            return AiChatDock::Context{{projectPath_, {}, document_.workingCopy()}, selectedId(),
+                pages_->currentWidget() == viewport_ && !pendingMachining_};
+        }, [this](const document::Document& prepared, std::uint64_t revision, int id) {
+            if (pages_->currentWidget() != viewport_ || pendingMachining_
+                || !document_.applyPrepared(prepared, revision)) { return false; }
+            refreshDocument(id ? id : selectedId());
+            if (id) { viewport_->fitScene(); }
+            report(tr("AI changes applied"));
+            return true;
+        });
+        addDockWidget(Qt::LeftDockWidgetArea, aiChat_);
+        resizeDocks({aiChat_}, {345}, Qt::Horizontal);
+    }
+    aiChat_->updateAvailability(true, document_.revision());
+    aiChat_->show();
+    aiChat_->raise();
 }
 
 void MainWindow::createMenus()
@@ -522,6 +550,10 @@ void MainWindow::createMenus()
     axes->setChecked(true);
     connect(axes, &QAction::toggled, viewport_, &Viewport::setAxesVisible);
 
+    auto* assistant = menuBar()->addMenu(tr("AI"));
+    auto* chat = menuAction(assistant, tr("Open AI chat"), "openAiChat");
+    connect(chat, &QAction::triggered, this, &MainWindow::showAiChat);
+
     auto* settings = menuBar()->addMenu(tr("Sett&ings"));
     auto* theme = menuAction(settings, tr("Dark theme"), "darkTheme");
     theme->setCheckable(true);
@@ -738,6 +770,7 @@ void MainWindow::updateActions()
     properties_->setEnabled(modeling);
     editSketch_->setEnabled(modeling && sketch && !pendingMachining_);
     const bool available = modeling && !pendingMachining_;
+    if (aiChat_) { aiChat_->updateAvailability(available, document_.revision()); }
     firstFailure_->setEnabled(available && document_.firstFailedOperation());
     if (repairSupport_) {
         const auto* sketchSupport = object ? std::get_if<geometry::Sketch>(&object->parameters) : nullptr;
@@ -1313,6 +1346,7 @@ void MainWindow::openProjectPath(const QString& path, bool example)
             tree_->clear();
         }
         viewport_->syncDocument(document::Document{});
+        if (aiChat_) { aiChat_->resetConversation(); }
         document_ = std::move(loaded);
         projectPath_ = example ? QString{} : path;
         savedRevision_ = document_.revision();

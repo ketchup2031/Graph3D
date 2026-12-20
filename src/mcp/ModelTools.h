@@ -5,12 +5,17 @@
 #include <QJsonArray>
 #include <QJsonObject>
 
+class QImage;
+
 namespace graph3d::mcp {
 
 class ModelTools {
 public:
     explicit ModelTools(const QString& workspace);
     static QJsonArray list();
+    static QJsonObject inspect(const document::Document& model);
+    static QJsonObject apply(document::Document& model, const QJsonObject& arguments);
+    static QImage preview(const document::Document& model, int id);
     QJsonObject call(const QString& tool, const QJsonObject& arguments);
 
 private:

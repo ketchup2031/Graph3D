@@ -254,6 +254,9 @@ public:
     bool reattachTreatmentEdges(ObjectId id, std::vector<geometry::EdgeReference> edges);
     const Object* firstFailedOperation() const;
     void rebuildAll();
+    // Apply a prepared copy as one history entry, preserving this document's undo history.
+    bool applyPrepared(Document prepared, std::uint64_t expectedRevision);
+    Document workingCopy() const;
     bool editEdgeTreatment(ObjectId id, double size);
     bool editEdgeTreatment(ObjectId id, EdgeTreatment treatment);
     ObjectId addEdgeTreatment(EdgeTreatment treatment);

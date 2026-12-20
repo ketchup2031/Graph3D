@@ -68,6 +68,7 @@ QJsonObject publish(const ModelSource& source, QDir& directory, const QString& v
     const auto& properties = configured.document.find(id)->properties;
     const auto name = QString::fromStdString(properties.name);
     draft.title = name.isEmpty() ? QFileInfo(configured.path).completeBaseName() : name;
+    if (draft.title.isEmpty()) { draft.title = QStringLiteral("Graph3D"); }
     draft.number = QString::fromStdString(properties.designation);
     if (!variant.isEmpty()) { draft.title += QStringLiteral(" / ") + variant; }
     draft.modelViews = buildModelViews(configured, id, {}, drawing::draftSize(draft), nullptr, variant);

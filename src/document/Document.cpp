@@ -961,6 +961,24 @@ void Document::rebuildAll()
     commit(std::move(next));
 }
 
+bool Document::applyPrepared(Document prepared, std::uint64_t expectedRevision)
+{
+    if (revision_ != expectedRevision || prepared.revision_ == expectedRevision) { return false; }
+    commit(std::move(prepared.objects_));
+    configuration_ = std::move(prepared.configuration_);
+    return true;
+}
+
+Document Document::workingCopy() const
+{
+    Document copy;
+    copy.objects_ = objects_;
+    copy.configuration_ = configuration_;
+    copy.revision_ = revision_;
+    copy.nextRevision_ = nextRevision_;
+    return copy;
+}
+
 bool Document::editEdgeTreatment(ObjectId id, double size)
 {
     const auto* operation = std::get_if<EdgeTreatment>(&objectAt(objects_, id).parameters);

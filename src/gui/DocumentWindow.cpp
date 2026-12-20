@@ -136,6 +136,11 @@ DocumentWindow::DocumentWindow(QWidget* parent, const QString& recoveryRoot)
     home_->setContextMenuPolicy(Qt::ActionsContextMenu);
     home_->addAction(recover);
     file->addAction(tr("E&xit"), this, &QWidget::close);
+    auto* assistant = menuBar()->addMenu(tr("AI"));
+    assistant->addAction(tr("Open AI chat"), this, [this] {
+        newProject();
+        if (auto* editor = qobject_cast<MainWindow*>(tabs_->currentWidget())) { editor->showAiChat(); }
+    })->setObjectName("homeAiChat");
     auto* settings = menuBar()->addMenu(tr("Sett&ings"));
     auto* theme = settings->addAction(tr("Dark theme"));
     theme->setObjectName(QStringLiteral("homeDarkTheme"));

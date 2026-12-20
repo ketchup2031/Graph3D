@@ -23,6 +23,7 @@
 #include <cmath>
 #include <numbers>
 #include <QDialog>
+#include <QDockWidget>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
 #include <QFile>
@@ -90,6 +91,41 @@ class ViewportTest : public QObject {
     Q_OBJECT
 
 private slots:
+    void builtInAiChat()
+    {
+        using namespace graph3d;
+        QTemporaryDir temporary;
+        QVERIFY(temporary.isValid());
+        const auto source = temporary.filePath("chat-part.graph3d");
+        document::Document model;
+        const auto sketch = model.addSketch({geometry::Plane::XY, {geometry::Circle{{0, 0}, 16}}});
+        model.addExtrude(sketch, 10);
+        io::saveProject(source, model);
+        DocumentWindow window(nullptr, temporary.filePath("recovery"));
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        auto* tabs = window.findChild<QTabWidget*>("documentTabs");
+        auto* homeAction = window.findChild<QAction*>("homeAiChat");
+        QVERIFY(homeAction);
+        homeAction->trigger();
+        auto* blank = qobject_cast<MainWindow*>(tabs->currentWidget());
+        QVERIFY(blank && blank->findChild<QDockWidget*>("aiChatDock"));
+        QVERIFY(window.openDocument(source));
+        auto* editor = qobject_cast<MainWindow*>(tabs->currentWidget());
+        QVERIFY(editor);
+        auto* action = editor->findChild<QAction*>("openAiChat");
+        QVERIFY(action);
+        action->trigger();
+        auto* chat = editor->findChild<QDockWidget*>("aiChatDock");
+        QVERIFY(chat && chat->isVisible());
+        QVERIFY(chat->findChild<QLineEdit*>("aiApiKey")->echoMode() == QLineEdit::Password);
+        QVERIFY(chat->findChild<QPlainTextEdit*>("aiPrompt")->isVisible());
+        chat->close();
+        QVERIFY(!chat->isVisible());
+        action->trigger();
+        QVERIFY(chat->isVisible());
+    }
+
     void linkedDimensionsAndViewArrangement()
     {
         using namespace graph3d;

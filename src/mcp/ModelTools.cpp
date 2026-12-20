@@ -106,6 +106,9 @@ const QJsonArray& definitions()
                   {"id", "entity_index", "geometry"}, "op"),
             typed("edit_constraint", {{"id", id}, {"constraint_index", number(0, 10000, "integer")}, {"value", coordinate}},
                   {"id", "constraint_index", "value"}, "op"),
+            typed("set_variable", {{"name", QJsonObject{{"type", "string"}, {"minLength", 1}, {"maxLength", 64}}},
+                {"value", coordinate}, {"active_variant_only", QJsonObject{{"type", "boolean"}}}},
+                {"name", "value"}, "op"),
             typed("rebuild", {}, {}, "op")}}};
         const auto path = QJsonObject{{"type", "string"}, {"minLength", 1}, {"maxLength", 512}};
         const auto file = schema({{"path", path}}, {"path"});
@@ -139,6 +142,7 @@ bool valid(const QJsonValue& value, const QJsonObject& rule)
         return false;
     }
     const auto type = rule.value("type").toString();
+    if (type == "boolean") { return value.isBool(); }
     if (type == "object") {
         if (!value.isObject()) { return false; }
         const auto fields = rule.value("properties").toObject();
@@ -258,6 +262,13 @@ int perform(cad::Document& model, const QJsonObject& args)
     const auto distance = args.value("distance_mm").toDouble();
     const auto axis = args.value("axis") == "U" ? geom::Axis::U : geom::Axis::V;
     const auto offset = args.value("offset_mm").toDouble(), angle = args.value("angle_deg").toDouble();
+    const auto requireLiteral = [&](const std::string& field) {
+        const auto bindings = model.configuration().bindings.find(id);
+        if (bindings != model.configuration().bindings.end() && bindings->second.contains(field)) {
+            reject(QStringLiteral("Object #%1 field %2 is driven by a formula. Use set_variable to change its driving variable.")
+                .arg(id).arg(QString::fromStdString(field)));
+        }
+    };
     if (op == "sketch") {
         geom::Sketch sketch;
         const auto plane = args.value("plane");
@@ -277,9 +288,23 @@ int perform(cad::Document& model, const QJsonObject& args)
         return model.addHole(args.value("body").toInt(), {point3(args.value("center_mm")), point3(args.value("outward"))},
                              holeSize(args));
     }
-    if (op == "edit_extrude") { model.editExtrude(id, distance); }
-    if (op == "edit_revolve") { model.editRevolve(id, axis, offset, angle); }
-    if (op == "edit_hole") { model.editHole(id, holeSize(args, parameters<cad::Hole>(model, id).size)); }
+    if (op == "edit_extrude") {
+        requireLiteral("distance");
+        model.editExtrude(id, distance);
+    }
+    if (op == "edit_revolve") {
+        const auto prior = parameters<cad::Revolve>(model, id);
+        if (offset != prior.offset) { requireLiteral("offset"); }
+        if (angle != prior.angle) { requireLiteral("angle"); }
+        model.editRevolve(id, axis, offset, angle);
+    }
+    if (op == "edit_hole") {
+        const auto prior = parameters<cad::Hole>(model, id);
+        const auto next = holeSize(args, prior.size);
+        if (next.diameter != prior.size.diameter) { requireLiteral("diameter"); }
+        if (!next.through && next.depth != prior.size.depth) { requireLiteral("depth"); }
+        model.editHole(id, next);
+    }
     if (op == "edit_entity") {
         auto sketch = parameters<geom::Sketch>(model, id);
         const auto index = static_cast<std::size_t>(args.value("entity_index").toInt());
@@ -294,6 +319,7 @@ int perform(cad::Document& model, const QJsonObject& args)
         auto sketch = parameters<geom::Sketch>(model, id);
         const auto index = static_cast<std::size_t>(args.value("constraint_index").toInt());
         if (index >= sketch.constraints.size()) { reject("Constraint index is out of range."); }
+        requireLiteral("dimension." + std::to_string(index + 1));
         switch (sketch.constraints[index].kind) {
         case geom::ConstraintKind::Length:
         case geom::ConstraintKind::Diameter:
@@ -304,6 +330,19 @@ int perform(cad::Document& model, const QJsonObject& args)
         }
         sketch.constraints[index].value = args.value("value").toDouble();
         model.editSketch(id, std::move(sketch));
+    }
+    if (op == "set_variable") {
+        auto config = model.configuration();
+        const auto name = args.value("name").toString().toStdString();
+        if (!config.variables.contains(name)) { reject("Choose an existing variable."); }
+        const auto value = QString::number(args.value("value").toDouble(), 'g', 16).toStdString();
+        if (args.value("active_variant_only").toBool()) {
+            if (config.activeVariant.empty()) { reject("Select a named variant before setting a variant override."); }
+            config.variants.at(config.activeVariant)[name] = value;
+        } else {
+            config.variables[name] = value;
+        }
+        model.setConfiguration(std::move(config));
     }
     if (op == "rebuild") { model.rebuildAll(); }
     return id;
@@ -416,19 +455,56 @@ QString ModelTools::path(const QString& name, const QString& extension, bool exi
 
 QJsonObject ModelTools::inspection() const
 {
-    QJsonArray operations;
-    for (const auto& entry : model_.objects()) { operations.append(operation(entry)); }
-    return {{"source", source_.isEmpty() ? QString{} : QDir(workspace_).relativeFilePath(source_)},
-            {"next_id", operations.size() + 1}, {"operations", operations}, {"changes", changes_}};
+    auto result = inspect(model_);
+    result.insert("source", source_.isEmpty() ? QString{} : QDir(workspace_).relativeFilePath(source_));
+    result.insert("changes", changes_);
+    return result;
 }
 
-QJsonObject ModelTools::call(const QString& name, const QJsonObject& args)
+QJsonObject ModelTools::inspect(const cad::Document& model)
 {
-    bool found = false;
+    QJsonArray operations;
+    const auto& config = model.configuration();
+    for (const auto& entry : model.objects()) {
+        auto row = operation(entry);
+        if (const auto binding = config.bindings.find(entry.id); binding != config.bindings.end()) {
+            QJsonObject fields;
+            for (const auto& [field, formula] : binding->second) {
+                fields.insert(QString::fromStdString(field), QString::fromStdString(formula));
+            }
+            row.insert("formulas", fields);
+            try {
+                auto effective = entry;
+                effective.parameters = model.effectiveParameters(entry.id);
+                row.insert("effective", operation(effective));
+            } catch (const std::exception&) {
+                // Keep the original operation and its diagnostic available.
+            }
+        }
+        operations.append(row);
+    }
+    QJsonObject variables, overrides;
+    QJsonArray variants;
+    for (const auto& [name, expression] : config.variables) {
+        variables.insert(QString::fromStdString(name), QString::fromStdString(expression));
+    }
+    for (const auto& [name, values] : config.variants) {
+        variants.append(QString::fromStdString(name));
+        if (name == config.activeVariant) {
+            for (const auto& [variable, expression] : values) {
+                overrides.insert(QString::fromStdString(variable), QString::fromStdString(expression));
+            }
+        }
+    }
+    return {{"next_id", operations.size() + 1}, {"operations", operations}, {"variables", variables},
+        {"variants", variants}, {"active_variant", QString::fromStdString(config.activeVariant)}, {"active_overrides", overrides}};
+}
+
+static QJsonObject validateArguments(const QString& name, const QJsonObject& args)
+{
     for (const auto item : definitions()) {
         const auto definition = item.toObject();
         if (definition.value("name") != name) { continue; }
-        found = true;
         const auto schema = definition.value("inputSchema").toObject();
         if (name == "apply_operations") {
             const auto operations = args.value("operations").toArray();
@@ -442,9 +518,72 @@ QJsonObject ModelTools::call(const QString& name, const QJsonObject& args)
         } else if (!valid(args, schema)) {
             reject(QStringLiteral("Arguments for %1 do not match its input schema.").arg(name));
         }
-        break;
+        return schema;
     }
-    if (!found) { reject(QStringLiteral("Unknown tool: %1").arg(name)); }
+    reject(QStringLiteral("Unknown tool: %1").arg(name));
+}
+
+QJsonObject ModelTools::apply(cad::Document& model, const QJsonObject& args)
+{
+    validateArguments("apply_operations", args);
+    auto working = model.workingCopy();
+    QJsonArray applied;
+    int index = 0;
+    for (const auto operation : args.value("operations").toArray()) {
+        const auto definition = operation.toObject();
+        const auto label = definition.value("op").toString();
+        QString failure;
+        try {
+            const auto priorRevision = working.revision();
+            const int id = perform(working, definition);
+            for (const auto& entry : working.objects()) {
+                const auto* previous = model.find(entry.id);
+                if (entry.status == cad::Status::Failed && (!previous || previous->status != cad::Status::Failed
+                    || previous->error != entry.error || entry.id == id)) {
+                    reject(QStringLiteral("Object #%1: %2").arg(entry.id).arg(QString::fromStdString(entry.error)));
+                }
+            }
+            if (working.revision() != priorRevision) {
+                QJsonObject change{{"op", label}};
+                if (id > 0) { change.insert("id", id); }
+                if (label == "set_variable") { change.insert("variable", definition.value("name")); }
+                applied.append(change);
+            }
+            working.clearHistory();
+        } catch (const Standard_Failure& error) {
+            failure = error.GetMessageString() ? QString::fromUtf8(error.GetMessageString()) : QStringLiteral("CAD error");
+        } catch (const std::exception& error) {
+            failure = QString::fromUtf8(error.what());
+        }
+        if (!failure.isNull()) { reject(QStringLiteral("Operation %1 (%2): %3. Batch rolled back.").arg(index).arg(label, failure)); }
+        ++index;
+    }
+    model = std::move(working);
+    return {{"changes", applied}, {"next_id", static_cast<qint64>(model.objects().size() + 1)}};
+}
+
+QImage ModelTools::preview(const cad::Document& model, int id)
+{
+    const auto draft = drawing(model, id);
+    const auto size = draw::draftSize(draft);
+    constexpr double scale = 4;
+    QImage image((size * scale).toSize(), QImage::Format_RGB32);
+    image.fill(Qt::white);
+    QPainter painter(&image);
+    painter.scale(scale, scale);
+    draw::paintDraft(painter, draft);
+    painter.end();
+    return image;
+}
+
+QJsonObject ModelTools::call(const QString& name, const QJsonObject& args)
+{
+    if (name == "apply_operations") {
+        const auto result = apply(model_, args);
+        changes_ = result.value("changes").toArray();
+        return result;
+    }
+    validateArguments(name, args);
     const auto filename = args.value("path").toString();
     if (name == "new_model" || name == "open_model") {
         QString source;
@@ -467,39 +606,6 @@ QJsonObject ModelTools::call(const QString& name, const QJsonObject& args)
         return inspection();
     }
     if (name == "inspect_model") { return inspection(); }
-    if (name == "apply_operations") {
-        auto working = model_;
-        QJsonArray applied;
-        int index = 0;
-        for (const auto operation : args.value("operations").toArray()) {
-            const auto definition = operation.toObject();
-            const auto label = definition.value("op").toString();
-            QString failure;
-            try {
-                const int id = perform(working, definition);
-                for (const auto& entry : working.objects()) {
-                    const auto* previous = model_.find(entry.id);
-                    if (entry.status == cad::Status::Failed && (!previous || previous->status != cad::Status::Failed
-                        || previous->error != entry.error || entry.id == id)) {
-                        reject(QStringLiteral("Object #%1: %2").arg(entry.id).arg(QString::fromStdString(entry.error)));
-                    }
-                }
-                QJsonObject change{{"op", label}};
-                if (id > 0) { change.insert("id", id); }
-                applied.append(change);
-                working.clearHistory();
-            } catch (const Standard_Failure& error) {
-                failure = error.GetMessageString() ? QString::fromUtf8(error.GetMessageString()) : QStringLiteral("CAD error");
-            } catch (const std::exception& error) {
-                failure = QString::fromUtf8(error.what());
-            }
-            if (!failure.isNull()) { reject(QStringLiteral("Operation %1 (%2): %3. Batch rolled back.").arg(index).arg(label, failure)); }
-            ++index;
-        }
-        model_ = std::move(working);
-        changes_ = applied;
-        return {{"changes", applied}, {"next_id", static_cast<qint64>(model_.objects().size() + 1)}};
-    }
     if (name == "save_model") {
         const auto destination = path(filename, "graph3d", false);
         QTemporaryDir staging(QFileInfo(destination).absolutePath() + "/.graph3d-mcp-XXXXXX");
@@ -530,17 +636,9 @@ QJsonObject ModelTools::call(const QString& name, const QJsonObject& args)
             {"volume_mm3", model_.measure(id).geometric.volumeMm3}};
     }
     if (name == "preview_body") {
-        const auto draft = drawing(model_, id);
-        const auto size = draw::draftSize(draft);
-        constexpr double scale = 4;
-        QImage preview((size * scale).toSize(), QImage::Format_RGB32);
-        preview.fill(Qt::white);
-        QPainter painter(&preview);
-        painter.scale(scale, scale);
-        draw::paintDraft(painter, draft);
-        painter.end();
+        auto image = preview(model_, id);
         QBuffer buffer;
-        if (!buffer.open(QIODevice::WriteOnly) || !preview.save(&buffer, "PNG")) { reject("Could not encode the preview."); }
+        if (!buffer.open(QIODevice::WriteOnly) || !image.save(&buffer, "PNG")) { reject("Could not encode the preview."); }
         return {{"body", id}, {"mimeType", "image/png"}, {"image", QString::fromLatin1(buffer.data().toBase64())}};
     }
     const bool step = args.value("format") == "step";

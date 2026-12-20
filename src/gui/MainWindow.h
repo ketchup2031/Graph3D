@@ -23,6 +23,7 @@ namespace graph3d {
 namespace io { enum class ExchangeFormat; }
 
 class DocumentWindow;
+class AiChatDock;
 class DraftWindow;
 class PropertyPanel;
 class SketchEditor;
@@ -47,6 +48,7 @@ private:
     bool showWorkspace();
     bool newProject();
     void showMouseControls();
+    void showAiChat();
     void showDraft(const QString& path = {});
     void openProjectPath(const QString& path, bool example = false);
     void updateFileState();
@@ -119,6 +121,7 @@ private:
     StartPage* startPage_;
     QTreeWidget* tree_;
     PropertyPanel* properties_;
+    AiChatDock* aiChat_ = nullptr;
     QHash<int, QTreeWidgetItem*> items_;
     QMenu* createMenu_ = nullptr;
     QMenu* editMenu_ = nullptr;

@@ -23,7 +23,7 @@ check() {
     ctest --test-dir "$srcdir/build" --output-on-failure -E '^viewport$'
     LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a "$srcdir/build/viewport_test" \
         startPageWorkflow surfaceAndAnnotationMenus germanAndSpanishInterface drawingFontWorkflow newDrawingUsesEskdByDefault \
-        documentTabsAndCrashRecovery linkedDimensionsAndViewArrangement -o -,txt
+        documentTabsAndCrashRecovery linkedDimensionsAndViewArrangement builtInAiChat -o -,txt
 }
 
 package() {

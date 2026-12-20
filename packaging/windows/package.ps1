@@ -49,6 +49,7 @@ try {
     Copy-Item -LiteralPath (Join-Path $repo 'examples') -Destination $stage -Recurse
     Copy-Item -LiteralPath (Join-Path $repo 'docs/mcp.md') -Destination $stage
     Copy-Item -LiteralPath (Join-Path $repo 'docs/automation.md') -Destination $stage
+    Copy-Item -LiteralPath (Join-Path $repo 'docs/ai-chat.md') -Destination $stage
 
     $queue = [Collections.Generic.Queue[string]]::new()
     $bundled = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -58,7 +59,7 @@ try {
     $queue.Enqueue($installedExe)
     $queue.Enqueue($installedMcp)
     $queue.Enqueue($installedCli)
-    foreach ($plugin in @('platforms/qwindows.dll', 'platforms/qoffscreen.dll', 'styles/qmodernwindowsstyle.dll')) {
+    foreach ($plugin in @('platforms/qwindows.dll', 'platforms/qoffscreen.dll', 'tls/qschannelbackend.dll', 'styles/qmodernwindowsstyle.dll')) {
         $relative = "share/qt6/plugins/$plugin"
         $original = Join-Path $ucrt $relative
         if (!(Test-Path -LiteralPath $original) -and $plugin -eq 'styles/qmodernwindowsstyle.dll') { continue }
