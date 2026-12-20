@@ -1,5 +1,5 @@
 pkgname=graph3d
-pkgver=0.3.0
+pkgver=0.4.0
 pkgrel=1
 pkgdesc='Parametric CAD for mechanical design'
 arch=('x86_64')
@@ -23,7 +23,7 @@ check() {
     ctest --test-dir "$srcdir/build" --output-on-failure -E '^viewport$'
     LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a "$srcdir/build/viewport_test" \
         startPageWorkflow surfaceAndAnnotationMenus germanAndSpanishInterface drawingFontWorkflow newDrawingUsesEskdByDefault \
-        documentTabsAndCrashRecovery linkedDimensionsAndViewArrangement builtInAiChat -o -,txt
+        documentTabsAndCrashRecovery linkedDimensionsAndViewArrangement builtInAiChat preferencesAndShortcuts -o -,txt
 }
 
 package() {

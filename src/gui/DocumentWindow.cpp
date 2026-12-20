@@ -3,6 +3,8 @@
 #include "gui/DraftWindow.h"
 #include "gui/InterfaceLanguage.h"
 #include "gui/MainWindow.h"
+#include "gui/PreferencesDialog.h"
+#include "gui/Shortcuts.h"
 #include "gui/StartPage.h"
 #include "gui/SpecificationWindow.h"
 #include "gui/UserPreferences.h"
@@ -25,7 +27,6 @@
 #include <QMessageBox>
 #include <QMenuBar>
 #include <QPushButton>
-#include <QShortcut>
 #include <QSignalBlocker>
 #include <QStandardPaths>
 #include <QStatusBar>
@@ -80,6 +81,8 @@ QString snapshotLabel(const QString& path)
 
 DocumentWindow::DocumentWindow(QWidget* parent, const QString& recoveryRoot)
     : QMainWindow(parent), tabs_(new QTabWidget(this)), home_(new StartPage(tabs_)),
+      closeDocumentAction_(new QAction(tr("Close document"), this)),
+      quitAction_(new QAction(tr("E&xit"), this)),
       recoveryRoot_(recoveryRoot.isEmpty()
           ? QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)).filePath(QStringLiteral("recovery"))
           : recoveryRoot)
@@ -96,6 +99,7 @@ DocumentWindow::DocumentWindow(QWidget* parent, const QString& recoveryRoot)
     tabs_->tabBar()->setTabButton(start, QTabBar::RightSide, nullptr);
     applyTheme(darkThemeEnabled());
     setDarkTheme(darkThemeEnabled());
+    connect(&preferenceEvents(), &PreferenceEvents::themeChanged, this, &DocumentWindow::setDarkTheme);
     connect(tabs_, &QTabWidget::tabCloseRequested, this, [this](int index) {
         auto* document = tabs_->widget(index);
         if (documents_.contains(document)) {
@@ -115,47 +119,45 @@ DocumentWindow::DocumentWindow(QWidget* parent, const QString& recoveryRoot)
     });
     connect(home_, &StartPage::exampleRequested, this, [this](const QString& path) { openDocument(path, true); });
     connect(home_, &StartPage::controlsRequested, this, [this] {
-        QMessageBox::information(this, tr("Mouse controls"),
-            tr("Left click: select a body\nRight drag: orbit\nMiddle drag: pan\nWheel: zoom\nF: fit all"));
+        QMessageBox::information(this, tr("Mouse controls"), mouseControlsText());
     });
-    auto* close = new QShortcut(QKeySequence::Close, this);
-    connect(close, &QShortcut::activated, this, &DocumentWindow::closeCurrent);
-    auto* open = new QShortcut(QKeySequence::Open, home_);
-    open->setContext(Qt::WidgetWithChildrenShortcut);
-    connect(open, &QShortcut::activated, this, &DocumentWindow::browse);
+    addAction(closeDocumentAction_);
+    bindShortcut(closeDocumentAction_, Shortcut::Close);
+    connect(closeDocumentAction_, &QAction::triggered, this, &DocumentWindow::closeCurrent);
+    addAction(quitAction_);
+    bindShortcut(quitAction_, Shortcut::Quit);
+    connect(quitAction_, &QAction::triggered, this, &QWidget::close);
     auto* file = menuBar()->addMenu(tr("&File"));
-    file->addAction(tr("New part"), this, [this] { newProject(); });
+    bindShortcut(file->addAction(tr("New part"), this, [this] { newProject(); }), Shortcut::NewDocument);
     file->addAction(tr("New drawing"), this, &DocumentWindow::newDrawing);
     file->addAction(tr("New specification"), this, &DocumentWindow::newSpecification)
         ->setObjectName(QStringLiteral("newSpecification"));
-    file->addAction(tr("Open document…"), this, &DocumentWindow::browse);
+    bindShortcut(file->addAction(tr("Open document…"), this, &DocumentWindow::browse), Shortcut::Open);
     auto* recover = file->addAction(tr("Recover documents…"), this, &DocumentWindow::offerRecovery);
     recover->setObjectName(QStringLiteral("recoverDocuments"));
     tabs_->setContextMenuPolicy(Qt::ActionsContextMenu);
     tabs_->addAction(recover);
     home_->setContextMenuPolicy(Qt::ActionsContextMenu);
     home_->addAction(recover);
-    file->addAction(tr("E&xit"), this, &QWidget::close);
+    file->addAction(quitAction_);
     auto* assistant = menuBar()->addMenu(tr("AI"));
-    assistant->addAction(tr("Open AI chat"), this, [this] {
+    auto* chat = assistant->addAction(tr("Open AI chat"), this, [this] {
         newProject();
         if (auto* editor = qobject_cast<MainWindow*>(tabs_->currentWidget())) { editor->showAiChat(); }
-    })->setObjectName("homeAiChat");
+    });
+    chat->setObjectName("homeAiChat");
+    bindShortcut(chat, Shortcut::AI);
     auto* settings = menuBar()->addMenu(tr("Sett&ings"));
+    addPreferencesAction(*settings, *this);
     auto* theme = settings->addAction(tr("Dark theme"));
     theme->setObjectName(QStringLiteral("homeDarkTheme"));
     theme->setCheckable(true);
     theme->setChecked(darkThemeEnabled());
-    connect(theme, &QAction::toggled, this, [this](bool dark) {
-        userSettings().setValue(QStringLiteral("appearance/darkTheme"), dark);
-        applyTheme(dark);
-        setDarkTheme(dark);
-    });
+    connect(theme, &QAction::toggled, this, &setDarkThemeEnabled);
     addLanguageChoices(*settings->addMenu(tr("Language")), *this);
     connect(file, &QMenu::aboutToShow, file, [this, recover] { recover->setEnabled(!pendingRecovery().isEmpty()); });
 
     autosaveTimer_.setSingleShot(true);
-    autosaveTimer_.setInterval(1000);
     connect(&autosaveTimer_, &QTimer::timeout, this, &DocumentWindow::autosave);
     updateTitle();
 }
@@ -186,13 +188,6 @@ void DocumentWindow::setDarkTheme(bool dark)
     if (auto* action = findChild<QAction*>(QStringLiteral("homeDarkTheme"))) {
         const QSignalBlocker block(action);
         action->setChecked(dark);
-    }
-    for (auto* model : findChildren<MainWindow*>()) {
-        if (auto* action = model->findChild<QAction*>(QStringLiteral("darkTheme"))) {
-            const QSignalBlocker block(action);
-            action->setChecked(dark);
-            model->startPage_->setDarkTheme(dark);
-        }
     }
 }
 
@@ -351,6 +346,7 @@ void DocumentWindow::updateTitle()
     auto* current = tabs_->currentWidget();
     home_->setEnabled(current == home_);
     menuBar()->setVisible(current == home_);
+    closeDocumentAction_->setEnabled(documents_.contains(current));
     for (auto* document : documents_.keys()) {
         document->setEnabled(document == current);
     }
@@ -384,7 +380,7 @@ void DocumentWindow::documentChanged(QWidget* document)
     if (!modified) {
         removeSnapshot(snapshotPath(document));
     } else if (!autosaveTimer_.isActive()) {
-        autosaveTimer_.start(1000);
+        autosaveTimer_.start(workspaceDefaults().recoveryDelay * 1000);
     }
 }
 

@@ -31,5 +31,5 @@ jobs:
       - run: ctest --preset dev -E '^viewport$'
       - run: |
           build/dev/viewport_test.exe startPageWorkflow germanAndSpanishInterface drawingFontWorkflow newDrawingUsesEskdByDefault \
-            documentTabsAndCrashRecovery linkedDimensionsAndViewArrangement builtInAiChat -o -,txt
+            documentTabsAndCrashRecovery linkedDimensionsAndViewArrangement builtInAiChat preferencesAndShortcuts -o -,txt
           build/dev/Graph3D.exe --verify-installation examples/flange.graph3d

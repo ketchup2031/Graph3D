@@ -62,6 +62,8 @@ private:
 
     struct Scene;
     std::unique_ptr<Scene> scene_;
+    bool gridVisible_ = true;
+    bool axesVisible_ = true;
 };
 
 }  // namespace graph3d

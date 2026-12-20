@@ -5,6 +5,8 @@
 #include <QPalette>
 #include <QStyle>
 
+#include <algorithm>
+
 namespace graph3d {
 
 QSettings userSettings()
@@ -13,9 +15,41 @@ QSettings userSettings()
             QCoreApplication::applicationName()};
 }
 
+PreferenceEvents& preferenceEvents()
+{
+    static PreferenceEvents events;
+    return events;
+}
+
 bool darkThemeEnabled()
 {
     return userSettings().value(QStringLiteral("appearance/darkTheme"), false).toBool();
+}
+
+void setDarkThemeEnabled(bool dark)
+{
+    userSettings().setValue(QStringLiteral("appearance/darkTheme"), dark);
+    applyTheme(dark);
+    emit preferenceEvents().themeChanged(dark);
+}
+
+WorkspaceDefaults workspaceDefaults()
+{
+    const auto settings = userSettings();
+    return {
+        settings.value(QStringLiteral("workspace/modelGrid"), true).toBool(),
+        settings.value(QStringLiteral("workspace/modelAxes"), true).toBool(),
+        settings.value(QStringLiteral("workspace/drawingGrid"), true).toBool(),
+        std::clamp(settings.value(QStringLiteral("recovery/delaySeconds"), 1).toInt(), 1, 300),
+    };
+}
+
+void storeWorkspaceDefaults(QSettings& settings, const WorkspaceDefaults& defaults)
+{
+    settings.setValue(QStringLiteral("workspace/modelGrid"), defaults.modelGrid);
+    settings.setValue(QStringLiteral("workspace/modelAxes"), defaults.modelAxes);
+    settings.setValue(QStringLiteral("workspace/drawingGrid"), defaults.drawingGrid);
+    settings.setValue(QStringLiteral("recovery/delaySeconds"), defaults.recoveryDelay);
 }
 
 void applyTheme(bool dark)

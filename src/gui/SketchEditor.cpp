@@ -3,6 +3,7 @@
 #include "geometry/SketchCurves.h"
 #include "gui/InterfaceLanguage.h"
 #include "gui/LineInput.h"
+#include "gui/Shortcuts.h"
 
 #include <GeomAbs_CurveType.hxx>
 
@@ -252,6 +253,15 @@ public:
         saveStep();
         sketch.trajectory = enabled;
         changed();
+    }
+
+    void cancelTool()
+    {
+        relation.reset();
+        firstPick.reset();
+        secondPick.reset();
+        clearPending();
+        update();
     }
 
     void removeEntity()
@@ -568,20 +578,8 @@ protected:
 
     void keyPressEvent(QKeyEvent* event) override
     {
-        if (event->key() == Qt::Key_Escape) {
-            relation.reset();
-            firstPick.reset();
-            secondPick.reset();
-            clearPending();
-            update();
-            return;
-        }
         if (activeTool == Tool::Spline && (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter)) {
             finishSpline(false);
-            return;
-        }
-        if (event->key() == Qt::Key_Delete) {
-            removeEntity();
             return;
         }
         QWidget::keyPressEvent(event);
@@ -1076,26 +1074,44 @@ SketchEditor::SketchEditor(QWidget* parent)
         tools->addWidget(widget);
         return widget;
     };
-    auto addTool = [this, group, &button](const QString& text, const char* name, Tool tool) {
+    const auto bindLocal = [this](QAction* action, Shortcut command) {
+        addAction(action);
+        action->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+        bindShortcut(action, command);
+    };
+    const auto bindButton = [this, &bindLocal](QPushButton* button, Shortcut command) {
+        auto* action = new QAction(button->text(), this);
+        bindLocal(action, command);
+        connect(action, &QAction::triggered, button, &QPushButton::click);
+        const auto updateHint = [button, action] {
+            button->setToolTip(action->shortcut().toString(QKeySequence::NativeText));
+        };
+        updateHint();
+        connect(action, &QAction::changed, button, updateHint);
+    };
+    auto addTool = [this, group, &button, &bindButton](const QString& text, const char* name, Tool tool, Shortcut command) {
         auto* action = button(text, name);
         action->setCheckable(true);
         group->addButton(action);
         connect(action, &QPushButton::clicked, this, [this, tool] { canvas_->setTool(tool); });
+        bindButton(action, command);
         return action;
     };
-    addTool(tr("Line"), "sketchLine", Tool::Line)->setChecked(true);
-    addTool(tr("Rectangle"), "sketchRectangle", Tool::Rectangle);
-    addTool(tr("Circle"), "sketchCircle", Tool::Circle);
-    auto* selectTool = addTool(tr("Select"), "sketchSelect", Tool::Select);
+    addTool(tr("Line"), "sketchLine", Tool::Line, Shortcut::Line)->setChecked(true);
+    addTool(tr("Rectangle"), "sketchRectangle", Tool::Rectangle, Shortcut::Rectangle);
+    addTool(tr("Circle"), "sketchCircle", Tool::Circle, Shortcut::Circle);
+    auto* selectTool = addTool(tr("Select"), "sketchSelect", Tool::Select, Shortcut::Select);
     auto* curves = new QToolButton(this);
     curves->setText(tr("Curves"));
     curves->setPopupMode(QToolButton::InstantPopup);
     auto* curveMenu = new QMenu(curves);
     curves->setMenu(curveMenu);
     tools->addWidget(curves);
-    const auto curve = [this, group, curveMenu](const QString& text, const char* name, Tool tool, const QString& hint) {
+    const auto curve = [this, group, curveMenu, &bindLocal](const QString& text, const char* name,
+                           Tool tool, const QString& hint, Shortcut command) {
         auto* action = curveMenu->addAction(text);
         action->setObjectName(QString::fromLatin1(name));
+        bindLocal(action, command);
         connect(action, &QAction::triggered, this, [this, group, tool, hint] {
             group->setExclusive(false);
             if (auto* previous = group->checkedButton()) {
@@ -1106,9 +1122,13 @@ SketchEditor::SketchEditor(QWidget* parent)
             showError(hint);
         });
     };
-    curve(tr("Three-point arc"), "sketchArc", Tool::Arc, tr("Pick the start, a point on the arc, and the end."));
-    curve(tr("Spline"), "sketchSpline", Tool::Spline, tr("Pick spline points. Press Enter to finish or click the first point to close."));
-    connect(button(tr("Undo"), "sketchUndo"), &QPushButton::clicked, this, [this] {
+    curve(tr("Three-point arc"), "sketchArc", Tool::Arc,
+        tr("Pick the start, a point on the arc, and the end."), Shortcut::Arc);
+    curve(tr("Spline"), "sketchSpline", Tool::Spline,
+        tr("Pick spline points. Press Enter to finish or click the first point to close."), Shortcut::Spline);
+    auto* undo = button(tr("Undo"), "sketchUndo");
+    bindButton(undo, Shortcut::Undo);
+    connect(undo, &QPushButton::clicked, this, [this] {
         canvas_->undo();
         showError(tr("Last step undone."));
     });
@@ -1192,6 +1212,10 @@ SketchEditor::SketchEditor(QWidget* parent)
     connect(list, &QListWidget::itemDoubleClicked, this, [this, list] { canvas_->editConstraint(list->currentRow()); });
     connect(editEntity, &QPushButton::clicked, this, [this] { canvas_->editEntity(); });
     connect(removeEntity, &QPushButton::clicked, this, [this] { canvas_->removeEntity(); });
+    bindButton(removeEntity, Shortcut::DeleteSelection);
+    auto* cancel = new QAction(tr("Cancel tool"), this);
+    bindLocal(cancel, Shortcut::Cancel);
+    connect(cancel, &QAction::triggered, canvas_, &Canvas::cancelTool);
     canvas_->changed = [this, list, updateSelection, diagnostic, editEntity, removeEntity, projectionAction,
                         construction, trajectory, freedom] {
         const int previous = list->currentRow();

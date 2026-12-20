@@ -6,6 +6,8 @@
 #include "gui/InterfaceLanguage.h"
 #include "gui/LineInput.h"
 #include "gui/UserPreferences.h"
+#include "gui/PreferencesDialog.h"
+#include "gui/Shortcuts.h"
 #include "io/DraftIO.h"
 #include "io/FlatDrawing.h"
 #include "io/ModelViewsIO.h"
@@ -137,18 +139,20 @@ DraftWindow::DraftWindow(QWidget* parent, DocumentWindow* host)
     if (host_) {
         file->addAction(tr("Start page"), this, [this] { host_->showHome(); });
     }
-    file->addAction(tr("New drawing"), QKeySequence::New, this, [this] {
+    bindShortcut(file->addAction(tr("New drawing"), this, [this] {
         if (host_) {
             host_->newDrawing();
         } else {
             newDrawing();
         }
-    });
-    file->addAction(tr("Open drawing…"), QKeySequence::Open, this, &DraftWindow::browseDrawing);
-    auto* save = file->addAction(tr("Save"), QKeySequence::Save, this, [this] { saveDrawing(false); });
+    }), Shortcut::NewDocument);
+    bindShortcut(file->addAction(tr("Open drawing…"), this, &DraftWindow::browseDrawing), Shortcut::Open);
+    auto* save = file->addAction(tr("Save"), this, [this] { saveDrawing(false); });
+    bindShortcut(save, Shortcut::Save);
     save->setObjectName(QStringLiteral("saveDraft"));
-    file->addAction(tr("Save as…"), QKeySequence::SaveAs, this, [this] { saveDrawing(true); });
+    bindShortcut(file->addAction(tr("Save as…"), this, [this] { saveDrawing(true); }), Shortcut::SaveAs);
     auto* pdf = file->addAction(tr("Export PDF…"), this, &DraftWindow::exportPdf);
+    bindShortcut(pdf, Shortcut::ExportPdf);
     pdf->setObjectName(QStringLiteral("exportDraftPdf"));
     file->addAction(tr("Import DXF or DWG…"), this, &DraftWindow::browseDxf)->setObjectName(QStringLiteral("importDraftDxf"));
     file->addAction(tr("Export current sheet to DXF…"), this, &DraftWindow::exportDxf)->setObjectName(QStringLiteral("exportDraftDxf"));
@@ -174,25 +178,28 @@ DraftWindow::DraftWindow(QWidget* parent, DocumentWindow* host)
     });
     file->addSeparator();
     if (host_) {
-        file->addAction(tr("Close drawing"), this, [this] { host_->closeCurrent(); });
+        file->addAction(host_->closeDocumentAction_);
+        file->addAction(host_->quitAction_);
     } else {
-        file->addAction(tr("Close drawing"), QKeySequence::Close, this, &QWidget::close);
+        bindShortcut(file->addAction(tr("Close drawing"), this, &QWidget::close), Shortcut::Close);
+        bindShortcut(file->addAction(tr("E&xit"), this, &QWidget::close), Shortcut::Quit);
     }
 
     auto* edit = menuBar()->addMenu(tr("&Edit"));
     auto* undo = history_.createUndoAction(this, tr("Undo"));
     undo->setObjectName(QStringLiteral("undoDraft"));
-    undo->setShortcuts(QKeySequence::Undo);
+    bindShortcut(undo, Shortcut::Undo);
     edit->addAction(undo);
     auto* redo = history_.createRedoAction(this, tr("Redo"));
     redo->setObjectName(QStringLiteral("redoDraft"));
-    redo->setShortcuts(QKeySequence::Redo);
+    bindShortcut(redo, Shortcut::Redo);
     edit->addAction(redo);
-    auto* remove = edit->addAction(tr("Delete selected"), QKeySequence::Delete, this, [this] {
+    auto* remove = edit->addAction(tr("Delete selected"), this, [this] {
         if (const int index = canvas_->selected(); index >= 0) {
             removeItem(index);
         }
     });
+    bindShortcut(remove, Shortcut::DeleteSelection);
     auto* properties = edit->addAction(tr("Item properties…"), this, &DraftWindow::editSelected);
     properties->setObjectName(QStringLiteral("draftItemProperties"));
     auto* reattach = edit->addAction(tr("Reattach dimension to view…"), this, &DraftWindow::reattachDimension);
@@ -208,7 +215,7 @@ DraftWindow::DraftWindow(QWidget* parent, DocumentWindow* host)
                                && draft_.items[selected].kind != DraftKind::Hatch
                                && draft_.items[selected].kind != DraftKind::Spline);
     });
-    edit->addAction(tr("Cancel tool"), Qt::Key_Escape, canvas_, &DraftCanvas::cancel);
+    bindShortcut(edit->addAction(tr("Cancel tool"), canvas_, &DraftCanvas::cancel), Shortcut::Cancel);
     auto* sheet = menuBar()->addMenu(tr("&Sheet"));
     auto* settings = sheet->addAction(tr("Format and title block…"), this, &DraftWindow::editSheet);
     settings->setObjectName(QStringLiteral("draftSheetSettings"));
@@ -228,7 +235,9 @@ DraftWindow::DraftWindow(QWidget* parent, DocumentWindow* host)
                 [this, before = draft_.paper.requirements] { draft_.paper.requirements = before; });
         }
     });
-    auto* fit = sheet->addAction(tr("Fit sheet"), Qt::Key_F, canvas_, &DraftCanvas::fit);
+    auto* fit = sheet->addAction(tr("Fit sheet"), canvas_, &DraftCanvas::fit);
+    fit->setObjectName(QStringLiteral("fitDraft"));
+    bindShortcut(fit, Shortcut::Fit);
     sheet->addAction(tr("Edit custom title block…"), this, &DraftWindow::editTitleBlock)
         ->setObjectName(QStringLiteral("draftCustomTitleBlock"));
     sheet->addAction(tr("Save drawing template…"), this, &DraftWindow::saveDrawingTemplate)
@@ -236,14 +245,18 @@ DraftWindow::DraftWindow(QWidget* parent, DocumentWindow* host)
     sheet->addAction(tr("New from drawing template…"), this, &DraftWindow::newFromDrawingTemplate)
         ->setObjectName(QStringLiteral("openDraftTemplate"));
     auto* grid = sheet->addAction(tr("Show grid"));
+    grid->setObjectName(QStringLiteral("showDraftGrid"));
+    bindShortcut(grid, Shortcut::Grid);
     grid->setCheckable(true);
-    grid->setChecked(true);
+    grid->setChecked(workspaceDefaults().drawingGrid);
+    canvas_->setGrid(grid->isChecked());
     connect(grid, &QAction::toggled, canvas_, &DraftCanvas::setGrid);
 
     auto* views = menuBar()->addMenu(tr("Model &views"));
     auto* insert = views->addAction(tr("Insert from model or change source…"), this, &DraftWindow::chooseModel);
     insert->setObjectName(QStringLiteral("linkedViewsSource"));
     modelRefresh_ = views->addAction(tr("Update from model"), this, &DraftWindow::refreshModel);
+    bindShortcut(modelRefresh_, Shortcut::UpdateDrawing);
     modelRefresh_->setObjectName(QStringLiteral("linkedViewsRefresh"));
     modelSettings_ = views->addAction(tr("View layout and section…"), this, &DraftWindow::editModelViews);
     modelSettings_->setObjectName(QStringLiteral("linkedViewsSettings"));
@@ -289,6 +302,7 @@ DraftWindow::DraftWindow(QWidget* parent, DocumentWindow* host)
     updateModelStatus();
 
     auto* settingsMenu = menuBar()->addMenu(tr("&Settings"));
+    addPreferencesAction(*settingsMenu, *this);
     addLanguageChoices(*settingsMenu->addMenu(tr("Language")), *this);
 
     auto* bar = addToolBar(tr("Drawing tools"));
@@ -311,23 +325,25 @@ DraftWindow::DraftWindow(QWidget* parent, DocumentWindow* host)
         return action;
     };
     auto* select = tool(tr("Select"), "draftSelect", {}, tr("Click an item to select it. Drag to move it."));
-    tool(tr("Line"), "draftLine", DraftKind::Line, tr("Pick the start, then click the endpoint or enter a length and angle."));
-    tool(tr("Rectangle"), "draftRect", DraftKind::Rectangle, tr("Pick two opposite corners."));
-    tool(tr("Circle"), "draftCircle", DraftKind::Circle, tr("Pick the center and a point on the circle."));
+    bindShortcut(select, Shortcut::Select);
+    bindShortcut(tool(tr("Line"), "draftLine", DraftKind::Line,
+        tr("Pick the start, then click the endpoint or enter a length and angle.")), Shortcut::Line);
+    bindShortcut(tool(tr("Rectangle"), "draftRect", DraftKind::Rectangle, tr("Pick two opposite corners.")), Shortcut::Rectangle);
+    bindShortcut(tool(tr("Circle"), "draftCircle", DraftKind::Circle, tr("Pick the center and a point on the circle.")), Shortcut::Circle);
     tool(tr("Text"), "draftText", DraftKind::Text, tr("Pick a position for a note."));
     bar->addSeparator();
     tool(tr("Horizontal dim."), "draftHorizontal", DraftKind::Horizontal, tr("Pick two points, then place the dimension line. Snapped points stay attached."));
     tool(tr("Vertical dim."), "draftVertical", DraftKind::Vertical, tr("Pick two points, then place the dimension line. Snapped points stay attached."));
     auto* geometryTools = menuBar()->addMenu(tr("&Geometry"));
-    tool(tr("Three-point arc"), "draftArc", DraftKind::Arc,
-         tr("Pick the start, a point on the arc, and the end."), geometryTools);
+    bindShortcut(tool(tr("Three-point arc"), "draftArc", DraftKind::Arc,
+        tr("Pick the start, a point on the arc, and the end."), geometryTools), Shortcut::Arc);
     tool(tr("Polyline"), "draftPolyline", DraftKind::Polyline,
          tr("Pick vertices. Click the start to close, or press Enter to finish."), geometryTools);
     tool(tr("Hatch"), "draftHatch", DraftKind::Hatch,
          tr("Click inside a closed contour to hatch it."), geometryTools);
     tool(tr("Ellipse"), "draftEllipse", DraftKind::Ellipse, tr("Pick opposite corners of the ellipse box."), geometryTools);
-    tool(tr("Spline"), "draftSpline", DraftKind::Spline,
-         tr("Pick points on the spline. Click the start to close, or press Enter to finish."), geometryTools);
+    bindShortcut(tool(tr("Spline"), "draftSpline", DraftKind::Spline,
+        tr("Pick points on the spline. Click the start to close, or press Enter to finish."), geometryTools), Shortcut::Spline);
     tool(tr("Construction line"), "draftConstruction", DraftKind::ConstructionLine,
          tr("Pick two points to define an auxiliary line."), geometryTools);
     geometryTools->addAction(tr("Save visible objects as fragment…"), this, &DraftWindow::saveFragment)

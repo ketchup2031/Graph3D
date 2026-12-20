@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(Graph3D VERSION 0.3.0 LANGUAGES CXX)
+project(Graph3D VERSION 0.4.0 LANGUAGES CXX)
 
 find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Network)
 if(Qt6_VERSION VERSION_GREATER_EQUAL 7)
@@ -80,7 +80,8 @@ add_library(graph3d_ui STATIC src/gui/DocumentWindow.cpp src/gui/DocumentWindow.
     src/gui/SurfaceAnnotationDialog.cpp
     src/gui/SpecificationWindow.h
     src/gui/StartPage.cpp src/gui/StartPage.h
-    src/gui/UserPreferences.cpp src/gui/InterfaceLanguage.cpp
+    src/gui/UserPreferences.cpp src/gui/UserPreferences.h src/gui/InterfaceLanguage.cpp
+    src/gui/PreferencesDialog.cpp src/gui/Shortcuts.cpp
     src/gui/LineInput.cpp src/gui/LineInput.h src/gui/ConfigurationDialog.cpp
     src/gui/DraftCanvas.cpp src/gui/DraftCanvas.h src/gui/DraftWindow.cpp src/gui/DraftWindow.h src/gui/DraftAssembly.cpp src/gui/DraftViews.cpp src/gui/DraftTools.cpp
     src/viewport/Viewport.cpp

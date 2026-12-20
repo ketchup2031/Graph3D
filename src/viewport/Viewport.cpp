@@ -117,14 +117,18 @@ bool Viewport::initialize()
         scene->viewer->SetLightOn();
         scene->viewer->SetRectangularGridValues(0, 0, 20, 20, 0);
         scene->viewer->SetRectangularGridGraphicValues(600, 600, 0);
-        scene->viewer->ActivateGrid(Aspect_GT_Rectangular, Aspect_GDM_Lines);
+        if (gridVisible_) {
+            scene->viewer->ActivateGrid(Aspect_GT_Rectangular, Aspect_GDM_Lines);
+        }
         scene->context = new AIS_InteractiveContext(scene->viewer);
         scene->context->SetDisplayMode(AIS_Shaded, false);
         scene->view = scene->viewer->CreateView();
         scene->view->SetWindow(window);
         scene->view->SetBackgroundColor(Quantity_Color(0.10, 0.13, 0.17, Quantity_TOC_sRGB));
         scene->view->SetProj(V3d_TypeOfOrientation_Zup_AxoRight);
-        scene->view->TriedronDisplay(Aspect_TOTP_LEFT_LOWER, Quantity_NOC_WHITE, 0.09, V3d_ZBUFFER);
+        if (axesVisible_) {
+            scene->view->TriedronDisplay(Aspect_TOTP_LEFT_LOWER, Quantity_NOC_WHITE, 0.09, V3d_ZBUFFER);
+        }
         scene->view->MustBeResized();
         scene->view->Redraw();
         scene->ready = true;
@@ -501,6 +505,8 @@ void Viewport::setDirection(ViewDirection direction)
 
 void Viewport::setGridVisible(bool visible)
 {
+    gridVisible_ = visible;
+    if (!scene_->ready) { return; }
     runOperation(tr("Change grid visibility"), [this, visible] {
         if (visible) {
             scene_->viewer->ActivateGrid(Aspect_GT_Rectangular, Aspect_GDM_Lines);
@@ -513,6 +519,8 @@ void Viewport::setGridVisible(bool visible)
 
 void Viewport::setAxesVisible(bool visible)
 {
+    axesVisible_ = visible;
+    if (!scene_->ready) { return; }
     runOperation(tr("Change axes visibility"), [this, visible] {
         if (visible) {
             scene_->view->TriedronDisplay(Aspect_TOTP_LEFT_LOWER, Quantity_NOC_WHITE, 0.09, V3d_ZBUFFER);
@@ -550,11 +558,6 @@ QPoint Viewport::pixels(const QPointF& logicalPosition) const
 
 void Viewport::keyPressEvent(QKeyEvent* event)
 {
-    if (scene_->pickId && event->key() == Qt::Key_Escape) {
-        event->accept();
-        cancelSubshapePick();
-        return;
-    }
     if (scene_->pickId && scene_->pickMode == SubshapePick::EdgeSet
         && (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter)) {
         event->accept();

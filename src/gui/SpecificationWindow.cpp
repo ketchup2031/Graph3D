@@ -1,6 +1,8 @@
 #include "gui/SpecificationWindow.h"
 #include "gui/DocumentWindow.h"
 #include "gui/InterfaceLanguage.h"
+#include "gui/PreferencesDialog.h"
+#include "gui/Shortcuts.h"
 #include "gui/UserPreferences.h"
 #include "io/FileIO.h"
 #include "io/DraftIO.h"
@@ -74,30 +76,38 @@ SpecificationWindow::SpecificationWindow(DocumentWindow* host) : QMainWindow(hos
     for (int column : {0, 5, 7}) { table_->horizontalHeader()->setSectionResizeMode(column, QHeaderView::ResizeToContents); }
     layout->addWidget(table_);
     auto* file = menuBar()->addMenu(tr("&File"));
-    file->addAction(tr("Save specification"), QKeySequence::Save, this, [this] { save(); });
-    file->addAction(tr("Save specification as…"), QKeySequence::SaveAs, this, [this] { save(true); });
-    file->addAction(tr("Export specification PDF…"), this, [this] { exportFile(true); });
+    bindShortcut(file->addAction(tr("Save specification"), this, [this] { save(); }), Shortcut::Save);
+    bindShortcut(file->addAction(tr("Save specification as…"), this, [this] { save(true); }), Shortcut::SaveAs);
+    bindShortcut(file->addAction(tr("Export specification PDF…"), this, [this] { exportFile(true); }), Shortcut::ExportPdf);
     file->addAction(tr("Export specification CSV…"), this, [this] { exportFile(false); });
     if (host_) {
         file->addSeparator();
-        file->addAction(tr("Open document…"), this, [this] { host_->browse(); });
+        bindShortcut(file->addAction(tr("New specification"), this, [this] { host_->newSpecification(); }), Shortcut::NewDocument);
+        bindShortcut(file->addAction(tr("Open document…"), this, [this] { host_->browse(); }), Shortcut::Open);
         file->addAction(tr("Start page"), this, [this] { host_->showHome(); });
+        file->addAction(host_->closeDocumentAction_);
+        file->addAction(host_->quitAction_);
     }
     auto* edit = menuBar()->addMenu(tr("&Edit"));
     auto* undo = undo_.createUndoAction(this, tr("Undo"));
     auto* redo = undo_.createRedoAction(this, tr("Redo"));
-    undo->setShortcut(QKeySequence::Undo);
-    redo->setShortcut(QKeySequence::Redo);
+    bindShortcut(undo, Shortcut::Undo);
+    bindShortcut(redo, Shortcut::Redo);
     edit->addAction(undo);
     edit->addAction(redo);
-    edit->addAction(tr("Add manual row"), this, &SpecificationWindow::addManual)->setObjectName(QStringLiteral("addManualSpecRow"));
+    auto* addRow = edit->addAction(tr("Add manual row"), this, &SpecificationWindow::addManual);
+    addRow->setObjectName(QStringLiteral("addManualSpecRow"));
+    bindShortcut(addRow, Shortcut::AddRow);
     edit->addAction(tr("Remove manual row"), this, &SpecificationWindow::removeRow);
     auto* link = menuBar()->addMenu(tr("Links"));
     link->addAction(tr("Link assembly and variant…"), this, &SpecificationWindow::chooseAssembly);
     link->addAction(tr("Link drawing sheet…"), this, &SpecificationWindow::chooseDrawing);
-    link->addAction(tr("Refresh from assembly"), this, &SpecificationWindow::refresh)->setObjectName(QStringLiteral("refreshSpecification"));
+    auto* refresh = link->addAction(tr("Refresh from assembly"), this, &SpecificationWindow::refresh);
+    refresh->setObjectName(QStringLiteral("refreshSpecification"));
+    bindShortcut(refresh, Shortcut::RefreshSpecification);
     link->addAction(tr("Compare model, table and drawing…"), this, &SpecificationWindow::audit);
     auto* settings = menuBar()->addMenu(tr("&Settings"));
+    addPreferencesAction(*settings, *this);
     addLanguageChoices(*settings->addMenu(tr("Language")), *this);
     connect(table_, &QTableWidget::cellChanged, this, &SpecificationWindow::editCell);
     connect(title_, &QLineEdit::editingFinished, this, &SpecificationWindow::editTitle);

@@ -3,6 +3,7 @@
 #include "gui/UserPreferences.h"
 
 #include <QActionGroup>
+#include <QComboBox>
 #include <QCoreApplication>
 #include <QFile>
 #include <QJsonDocument>
@@ -82,7 +83,13 @@ QString preferredLanguage()
 
 void setPreferredLanguage(const QString& code)
 {
-    userSettings().setValue(QLatin1String(languageKey), supportedCode(code));
+    auto settings = userSettings();
+    storePreferredLanguage(settings, code);
+}
+
+void storePreferredLanguage(QSettings& settings, const QString& code)
+{
+    settings.setValue(QLatin1String(languageKey), supportedCode(code));
 }
 
 QString currentLanguage()
@@ -93,6 +100,14 @@ QString currentLanguage()
 bool translatedInterface()
 {
     return currentLanguage() != QLatin1String("en");
+}
+
+void addLanguageChoices(QComboBox& combo)
+{
+    for (const auto& language : languages) {
+        combo.addItem(QString::fromUtf8(language.label), QString::fromLatin1(language.code));
+    }
+    combo.setCurrentIndex(combo.findData(preferredLanguage()));
 }
 
 void addLanguageChoices(QMenu& menu, QWidget& owner)

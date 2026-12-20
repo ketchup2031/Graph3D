@@ -70,6 +70,8 @@ private:
 
     QTabWidget* tabs_;
     StartPage* home_;
+    QAction* closeDocumentAction_;
+    QAction* quitAction_;
     QHash<QWidget*, Tab> documents_;
     QString recoveryRoot_;
     QString session_;

@@ -29,7 +29,7 @@ jobs:
             ctest --test-dir build/package-linux --output-on-failure -E "^viewport$"
             LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a build/package-linux/viewport_test \
               startPageWorkflow surfaceAndAnnotationMenus germanAndSpanishInterface drawingFontWorkflow newDrawingUsesEskdByDefault \
-              documentTabsAndCrashRecovery linkedDimensionsAndViewArrangement builtInAiChat -o -,txt
+              documentTabsAndCrashRecovery linkedDimensionsAndViewArrangement builtInAiChat preferencesAndShortcuts -o -,txt
             cpack --config build/package-linux/CPackConfig.cmake -B build/package-linux
           '
       - name: Install in a clean container and check startup

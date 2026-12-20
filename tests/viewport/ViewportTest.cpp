@@ -5,6 +5,8 @@
 #include "io/ModelViewsIO.h"
 #include "gui/InterfaceLanguage.h"
 #include "gui/SketchEditor.h"
+#include "gui/Shortcuts.h"
+#include "gui/UserPreferences.h"
 #include "io/ProjectIO.h"
 #include "io/DraftIO.h"
 #include "viewport/Viewport.h"
@@ -36,12 +38,14 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QLabel>
+#include <QKeySequenceEdit>
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QPushButton>
 
 #include <QSettings>
+#include <QScopeGuard>
 #include <QSignalSpy>
 #include <QStandardPaths>
 #include <QSpinBox>
@@ -1315,6 +1319,140 @@ private slots:
         savedTheme->trigger();
         QVERIFY(!savedTheme->isChecked());
         QCOMPARE(QApplication::palette().color(QPalette::Window), originalWindowColor);
+    }
+
+    void preferencesAndShortcuts()
+    {
+        using namespace graph3d;
+        auto settings = userSettings();
+        const auto initialShortcuts = loadShortcuts(settings);
+        const auto initialWorkspace = workspaceDefaults();
+        const auto restore = qScopeGuard([&] {
+            storeShortcuts(settings, initialShortcuts);
+            storeWorkspaceDefaults(settings, initialWorkspace);
+            settings.sync();
+            emit preferenceEvents().shortcutsChanged();
+        });
+
+        QTemporaryDir temporary;
+        QVERIFY(temporary.isValid());
+        DocumentWindow window(nullptr, temporary.filePath("recovery"));
+        window.show();
+        window.activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(&window));
+        auto* tabs = window.findChild<QTabWidget*>("documentTabs");
+        QVERIFY(tabs);
+        QTest::keyClick(tabs, Qt::Key_N, Qt::ControlModifier);
+        auto* model = qobject_cast<MainWindow*>(tabs->currentWidget());
+        QVERIFY(model);
+        model->findChild<QAction*>("newDrawing")->trigger();
+        auto* draft = qobject_cast<DraftWindow*>(tabs->currentWidget());
+        QVERIFY(draft);
+        auto* canvas = draft->findChild<DraftCanvas*>();
+        auto* line = draft->findChild<QAction*>("draftLine");
+        auto* select = draft->findChild<QAction*>("draftSelect");
+        auto* preferences = draft->findChild<QAction*>("preferences");
+        QVERIFY(canvas && line && select && preferences);
+        canvas->setFocus();
+        QTest::keyClick(canvas, Qt::Key_L);
+        QVERIFY(line->isChecked());
+        QTest::keyClick(canvas, Qt::Key_V);
+        QVERIFY(select->isChecked());
+
+        const auto visit = [&](auto edit) {
+            QTimer::singleShot(0, &window, [edit] {
+                auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                QVERIFY(dialog);
+                const auto dismiss = qScopeGuard([dialog] { if (dialog->isVisible()) { dialog->reject(); } });
+                QCOMPARE(dialog->objectName(), QStringLiteral("preferencesDialog"));
+                edit(dialog);
+            });
+            preferences->trigger();
+        };
+        visit([&](QDialog* dialog) {
+            auto* dialogTabs = dialog->findChild<QTabWidget*>("preferencesTabs");
+            auto* table = dialog->findChild<QTableWidget*>("shortcutTable");
+            auto* capture = dialog->findChild<QKeySequenceEdit*>("shortcutCapture");
+            auto* status = dialog->findChild<QLabel*>("shortcutStatus");
+            auto* apply = dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok);
+            QVERIFY(dialogTabs && table && capture && status && apply);
+            QVERIFY2(apply->isEnabled(), qPrintable(status->text()));
+            dialog->findChild<QCheckBox*>("preferencesDrawingGrid")->setChecked(false);
+            dialog->findChild<QSpinBox*>("preferencesRecoveryDelay")->setValue(12);
+            dialogTabs->setCurrentIndex(1);
+            auto* search = dialog->findChild<QLineEdit*>("shortcutSearch");
+            search->setText(QStringLiteral("nonexistent shortcut"));
+            QVERIFY(!capture->isEnabled());
+            search->clear();
+
+            const auto selectCommand = [&](QLatin1String id) {
+                for (int row = 0; row < table->rowCount(); ++row) {
+                    if (table->item(row, 0)->data(Qt::UserRole).toString() == id) {
+                        table->setCurrentCell(row, 0);
+                        return;
+                    }
+                }
+                QFAIL("Shortcut was not found");
+            };
+            const auto record = [&](Qt::Key key) {
+                capture->setFocus();
+                QTest::keyClick(capture, key);
+            };
+            selectCommand(QLatin1String("line"));
+            record(Qt::Key_C);
+            QTRY_VERIFY(!apply->isEnabled());
+            QVERIFY(status->text().contains(QStringLiteral("Circle")));
+            QCOMPARE(line->shortcut(), QKeySequence(Qt::Key_L));
+            record(Qt::Key_G);
+            QTRY_VERIFY(apply->isEnabled());
+            selectCommand(QLatin1String("front"));
+            record(Qt::Key_G);
+            QTRY_COMPARE(table->item(table->currentRow(), 2)->text(), QStringLiteral("G"));
+            QVERIFY2(apply->isEnabled(), qPrintable(status->text()));
+            apply->click();
+        });
+        QCOMPARE(line->shortcut(), QKeySequence(Qt::Key_G));
+        QCOMPARE(model->findChild<QAction*>("viewFront")->shortcut(), QKeySequence(Qt::Key_G));
+        QCOMPARE(workspaceDefaults().recoveryDelay, 12);
+        QVERIFY(!workspaceDefaults().drawingGrid);
+        canvas->setFocus();
+        QTest::keyClick(canvas, Qt::Key_L);
+        QVERIFY(select->isChecked());
+        QTest::keyClick(canvas, Qt::Key_G);
+        QVERIFY(line->isChecked());
+
+        QTest::keyClick(canvas, Qt::Key_N, Qt::ControlModifier);
+        auto* next = qobject_cast<DraftWindow*>(tabs->currentWidget());
+        QVERIFY(next && next != draft);
+        QCOMPARE(next->findChild<QAction*>("draftLine")->shortcut(), QKeySequence(Qt::Key_G));
+        QVERIFY(!next->findChild<QAction*>("showDraftGrid")->isChecked());
+        QTest::keyClick(next->findChild<DraftCanvas*>(), Qt::Key_W, Qt::ControlModifier);
+        QVERIFY(tabs->currentWidget() != next);
+        tabs->setCurrentWidget(draft);
+
+        visit([](QDialog* dialog) {
+            dialog->findChild<QPushButton*>("resetAllShortcuts")->click();
+        });
+        QCOMPARE(line->shortcut(), QKeySequence(Qt::Key_G));
+        visit([](QDialog* dialog) {
+            dialog->findChild<QPushButton*>("resetAllShortcuts")->click();
+            dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
+        });
+        QCOMPARE(line->shortcut(), QKeySequence(Qt::Key_L));
+
+        tabs->setCurrentWidget(model);
+        auto* viewport = model->findChild<Viewport*>();
+        QVERIFY(viewport);
+        viewport->setFocus();
+        QTest::keyClick(viewport, Qt::Key_K, Qt::ControlModifier | Qt::ShiftModifier);
+        auto* sketch = model->findChild<SketchEditor*>();
+        QVERIFY(sketch && sketch->isVisible());
+        auto* sketchCanvas = sketch->findChild<QWidget*>("sketchCanvas");
+        auto* rectangle = sketch->findChild<QPushButton*>("sketchRectangle");
+        QVERIFY(sketchCanvas && rectangle);
+        sketchCanvas->setFocus();
+        QTest::keyClick(sketchCanvas, Qt::Key_R);
+        QVERIFY(rectangle->isChecked());
     }
 
     void sceneAndCamera()

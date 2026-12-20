@@ -12,6 +12,8 @@
 #include "gui/StartPage.h"
 #include "gui/TransformEditor.h"
 #include "gui/UserPreferences.h"
+#include "gui/PreferencesDialog.h"
+#include "gui/Shortcuts.h"
 #include "io/Exchange.h"
 #include "io/LinkedComponents.h"
 #include "io/PortableAssembly.h"
@@ -233,8 +235,7 @@ bool MainWindow::newProject()
 
 void MainWindow::showMouseControls()
 {
-    QMessageBox::information(this, tr("Mouse controls"),
-        tr("Left click: select a body\nRight drag: orbit\nMiddle drag: pan\nWheel: zoom\nF: fit all"));
+    QMessageBox::information(this, tr("Mouse controls"), mouseControlsText());
 }
 
 void MainWindow::showAiChat()
@@ -265,6 +266,7 @@ void MainWindow::showAiChat()
 
 void MainWindow::createMenus()
 {
+    using enum Shortcut;
     auto* file = menuBar()->addMenu(tr("&File"));
     startPageAction_ = menuAction(file, tr("Start page"), "showStartPage");
     connect(startPageAction_, &QAction::triggered, this, [this] {
@@ -276,7 +278,7 @@ void MainWindow::createMenus()
     });
     file->addSeparator();
     newScene_ = menuAction(file, host_ ? tr("New part") : tr("&New scene"), "newScene");
-    newScene_->setShortcut(QKeySequence::New);
+    bindShortcut(newScene_, NewDocument);
     connect(newScene_, &QAction::triggered, this, [this] {
         if (host_) {
             host_->newProject();
@@ -293,13 +295,13 @@ void MainWindow::createMenus()
         report(tr("New scene"));
     });
     openAction_ = menuAction(file, tr("&Open project…"), "openProject");
-    openAction_->setShortcut(QKeySequence::Open);
+    bindShortcut(openAction_, Open);
     connect(openAction_, &QAction::triggered, this, &MainWindow::openProject);
     auto* save = menuAction(file, tr("&Save project"), "saveProject");
-    save->setShortcut(QKeySequence::Save);
+    bindShortcut(save, Save);
     connect(save, &QAction::triggered, this, [this] { saveProject(false); });
     auto* saveAs = menuAction(file, tr("Save project &as…"), "saveProjectAs");
-    saveAs->setShortcut(QKeySequence::SaveAs);
+    bindShortcut(saveAs, SaveAs);
     connect(saveAs, &QAction::triggered, this, [this] { saveProject(true); });
 
     file->addSeparator();
@@ -310,6 +312,7 @@ void MainWindow::createMenus()
     auto* importStl = menuAction(file, tr("Import STL…"), "importStl");
     connect(importStl, &QAction::triggered, this, [this] { importModel(io::ExchangeFormat::Stl); });
     auto* exportStep = menuAction(file, tr("Export visible geometry to STEP…"), "exportStep");
+    bindShortcut(exportStep, ExportStep);
     connect(exportStep, &QAction::triggered, this, [this] { exportModel(io::ExchangeFormat::Step); });
     auto* exportStl = menuAction(file, tr("Export visible bodies to STL…"), "exportStl");
     connect(exportStl, &QAction::triggered, this, [this] { exportModel(io::ExchangeFormat::Stl); });
@@ -318,25 +321,24 @@ void MainWindow::createMenus()
     fileActions_ = {save, saveAs, import, importIges, importStl, exportStep, exportStl, exportIges};
 
     file->addSeparator();
-    auto* quit = file->addAction(tr("E&xit"), this, [this] {
-        if (host_) {
-            host_->close();
-        } else {
-            close();
-        }
-    });
-    quit->setShortcut(QKeySequence::Quit);
+    if (host_) {
+        file->addAction(host_->closeDocumentAction_);
+        file->addAction(host_->quitAction_);
+    } else {
+        bindShortcut(file->addAction(tr("Close document"), this, &QWidget::close), Close);
+        bindShortcut(file->addAction(tr("E&xit"), this, &QWidget::close), Quit);
+    }
 
     editMenu_ = menuBar()->addMenu(tr("&Edit"));
     undo_ = menuAction(editMenu_, tr("Undo"), "undoDocument");
-    undo_->setShortcuts(QKeySequence::Undo);
+    bindShortcut(undo_, Undo);
     connect(undo_, &QAction::triggered, this, [this] { restoreHistory(true); });
     redo_ = menuAction(editMenu_, tr("Redo"), "redoDocument");
-    redo_->setShortcuts(QKeySequence::Redo);
+    bindShortcut(redo_, Redo);
     connect(redo_, &QAction::triggered, this, [this] { restoreHistory(false); });
     editMenu_->addSeparator();
     auto* clear = menuAction(editMenu_, tr("Clear selection"), "clearSelection");
-    clear->setShortcut(Qt::Key_Escape);
+    bindShortcut(clear, Cancel);
     connect(clear, &QAction::triggered, viewport_, &Viewport::clearSelection);
 
     createMenu_ = menuBar()->addMenu(tr("&Create"));
@@ -359,8 +361,9 @@ void MainWindow::createMenus()
     const auto planeAction = [this](const QString& label, const char* name, geometry::Plane plane) {
         auto* action = menuAction(sketchMenu_, label, name);
         connect(action, &QAction::triggered, this, [this, plane] { beginSketch(plane); });
+        return action;
     };
-    planeAction(tr("New on XY"), "newSketchXY", geometry::Plane::XY);
+    bindShortcut(planeAction(tr("New on XY"), "newSketchXY", geometry::Plane::XY), SketchXY);
     planeAction(tr("New on XZ"), "newSketchXZ", geometry::Plane::XZ);
     planeAction(tr("New on YZ"), "newSketchYZ", geometry::Plane::YZ);
     newFaceSketch_ = menuAction(sketchMenu_, tr("New on planar face"), "newSketchOnFace");
@@ -372,6 +375,7 @@ void MainWindow::createMenus()
         beginSketch(sketch);
     });
     editSketch_ = menuAction(sketchMenu_, tr("Edit sketch"), "editSketch");
+    bindShortcut(editSketch_, EditSketch);
     connect(editSketch_, &QAction::triggered, this, [this] { editSketch(selectedId()); });
 
     auto* model = menuBar()->addMenu(tr("&Model"));
@@ -408,6 +412,8 @@ void MainWindow::createMenus()
     model->addSeparator();
     extrude_ = menuAction(model, tr("Extrude sketch…"), "extrudeSketch");
     revolve_ = menuAction(model, tr("Revolve sketch…"), "revolveSketch");
+    bindShortcut(extrude_, Extrude);
+    bindShortcut(revolve_, Revolve);
     connect(extrude_, &QAction::triggered, this, &MainWindow::extrudeCurrent);
     connect(revolve_, &QAction::triggered, this, &MainWindow::revolveCurrent);
     booleanMenu_ = model->addMenu(tr("Combine bodies"));
@@ -424,12 +430,13 @@ void MainWindow::createMenus()
         auto* action = menuAction(model, text, name);
         connect(action, &QAction::triggered, this, [this, operation] { startMachining(operation); });
         machiningActions_.append(action);
+        return action;
     };
-    machiningAction(tr("Hole…"), "makeHole", Machining::Hole);
+    bindShortcut(machiningAction(tr("Hole…"), "makeHole", Machining::Hole), Hole);
     machiningAction(tr("Move flat face…"), "moveFlatFace", Machining::MoveFace);
     machiningAction(tr("Remove blend…"), "removeBlend", Machining::RemoveBlend);
-    machiningAction(tr("Chamfer…"), "makeChamfer", Machining::Chamfer);
-    machiningAction(tr("Fillet…"), "makeFillet", Machining::Fillet);
+    bindShortcut(machiningAction(tr("Chamfer…"), "makeChamfer", Machining::Chamfer), Chamfer);
+    bindShortcut(machiningAction(tr("Fillet…"), "makeFillet", Machining::Fillet), Fillet);
     machiningAction(tr("Chamfer multiple edges…"), "makeMultiChamfer", Machining::ChamferSet);
     machiningAction(tr("Fillet multiple edges…"), "makeMultiFillet", Machining::FilletSet);
     firstFailure_ = model->addAction(tr("Go to first failed operation"), this, &MainWindow::selectFirstFailure);
@@ -523,50 +530,57 @@ void MainWindow::createMenus()
     auto* newDraft = menuAction(drawingMenu, tr("New 2D drawing…"), "newDrawing");
     connect(newDraft, &QAction::triggered, this, [this] { showDraft(); });
     drawing_ = menuAction(drawingMenu, tr("Create drawing from selected body…"), "drawingPreview");
+    bindShortcut(drawing_, CreateDrawing);
     connect(drawing_, &QAction::triggered, this, &MainWindow::showDrawing);
 
     viewMenu_ = menuBar()->addMenu(tr("&View"));
     auto* view = viewMenu_;
     auto* fit = menuAction(view, tr("Fit all"), "fitScene");
-    fit->setShortcut(Qt::Key_F);
+    bindShortcut(fit, Fit);
     connect(fit, &QAction::triggered, viewport_, &Viewport::fitScene);
-    const auto direction = [this, view](const QString& label, const char* name, ViewDirection orientation) {
+    const auto direction = [this, view](const QString& label, const char* name, ViewDirection orientation, Shortcut key) {
         auto* action = menuAction(view, label, name);
+        bindShortcut(action, key);
         connect(action, &QAction::triggered, viewport_, [this, orientation] {
             viewport_->setDirection(orientation);
         });
     };
-    direction(tr("Front"), "viewFront", ViewDirection::Front);
-    direction(tr("Top"), "viewTop", ViewDirection::Top);
-    direction(tr("Right"), "viewRight", ViewDirection::Right);
-    direction(tr("Isometric"), "viewIsometric", ViewDirection::Isometric);
+    direction(tr("Front"), "viewFront", ViewDirection::Front, Front);
+    direction(tr("Top"), "viewTop", ViewDirection::Top, Top);
+    direction(tr("Right"), "viewRight", ViewDirection::Right, Right);
+    direction(tr("Isometric"), "viewIsometric", ViewDirection::Isometric, Isometric);
     view->addSeparator();
+    const auto defaults = workspaceDefaults();
     auto* grid = menuAction(view, tr("Grid"), "showGrid");
+    bindShortcut(grid, Grid);
     grid->setCheckable(true);
-    grid->setChecked(true);
+    grid->setChecked(defaults.modelGrid);
+    viewport_->setGridVisible(grid->isChecked());
     connect(grid, &QAction::toggled, viewport_, &Viewport::setGridVisible);
     auto* axes = menuAction(view, tr("Axes"), "showAxes");
+    bindShortcut(axes, Axes);
     axes->setCheckable(true);
-    axes->setChecked(true);
+    axes->setChecked(defaults.modelAxes);
+    viewport_->setAxesVisible(axes->isChecked());
     connect(axes, &QAction::toggled, viewport_, &Viewport::setAxesVisible);
 
     auto* assistant = menuBar()->addMenu(tr("AI"));
     auto* chat = menuAction(assistant, tr("Open AI chat"), "openAiChat");
+    bindShortcut(chat, AI);
     connect(chat, &QAction::triggered, this, &MainWindow::showAiChat);
 
     auto* settings = menuBar()->addMenu(tr("Sett&ings"));
+    addPreferencesAction(*settings, *this);
     auto* theme = menuAction(settings, tr("Dark theme"), "darkTheme");
     theme->setCheckable(true);
     theme->setChecked(darkThemeEnabled());
     applyTheme(theme->isChecked());
     startPage_->setDarkTheme(theme->isChecked());
-    connect(theme, &QAction::toggled, this, [this](bool dark) {
-        userSettings().setValue(QStringLiteral("appearance/darkTheme"), dark);
-        applyTheme(dark);
+    connect(theme, &QAction::toggled, this, &setDarkThemeEnabled);
+    connect(&preferenceEvents(), &PreferenceEvents::themeChanged, this, [this, theme](bool dark) {
+        const QSignalBlocker block(theme);
+        theme->setChecked(dark);
         startPage_->setDarkTheme(dark);
-        if (host_) {
-            host_->setDarkTheme(dark);
-        }
     });
 
     addLanguageChoices(*settings->addMenu(tr("Language")), *this);
