@@ -94,12 +94,17 @@ set_target_properties(graph3d-mcp PROPERTIES CXX_EXTENSIONS OFF)
 target_compile_definitions(graph3d-mcp PRIVATE GRAPH3D_VERSION="${PROJECT_VERSION}")
 target_link_libraries(graph3d-mcp PRIVATE graph3d_io graph3d_drawing Qt6::Gui TKTopAlgo TKGeomBase)
 
+add_executable(graph3d-cli src/app/CommandLine.cpp src/io/BatchExport.cpp src/io/ExchangeReport.cpp)
+set_target_properties(graph3d-cli PROPERTIES CXX_EXTENSIONS OFF)
+target_compile_definitions(graph3d-cli PRIVATE GRAPH3D_VERSION="${PROJECT_VERSION}")
+target_link_libraries(graph3d-cli PRIVATE graph3d_io graph3d_drawing Qt6::Gui TKTopAlgo TKGeomBase TKBO)
+
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     include(GNUInstallDirs)
-    install(TARGETS Graph3D graph3d-mcp RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+    install(TARGETS Graph3D graph3d-mcp graph3d-cli RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
     install(FILES packaging/linux/graph3d.desktop DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/applications")
     install(FILES resources/icons/graph3d.png DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/icons/hicolor/512x512/apps")
-    install(FILES THIRD_PARTY_NOTICES.md docs/mcp.md resources/fonts/DejaVu-LICENSE.txt resources/fonts/Graph3DTechnical-OFL.txt DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/doc/graph3d")
+    install(FILES THIRD_PARTY_NOTICES.md docs/mcp.md docs/automation.md resources/fonts/DejaVu-LICENSE.txt resources/fonts/Graph3DTechnical-OFL.txt DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/doc/graph3d")
     install(DIRECTORY examples/ DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/graph3d/examples" FILES_MATCHING PATTERN "*.graph3d")
     install(FILES examples/mcp/openai_client.py examples/mcp/http_gateway.py examples/mcp/requirements.txt
         DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/graph3d/examples/mcp")
@@ -120,6 +125,13 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(automation_test tests/io/AutomationTest.cpp)
+    set_target_properties(automation_test PROPERTIES CXX_EXTENSIONS OFF)
+    target_link_libraries(automation_test PRIVATE graph3d_io graph3d_drawing TKTopAlgo)
+    add_test(NAME automation COMMAND automation_test "$<TARGET_FILE:graph3d-cli>"
+        "${CMAKE_CURRENT_SOURCE_DIR}/examples/bushing-family.graph3d")
+    set_tests_properties(automation PROPERTIES TIMEOUT 120)
+
     add_executable(mcp_model_test tests/mcp/ModelToolsTest.cpp)
     set_target_properties(mcp_model_test PROPERTIES CXX_EXTENSIONS OFF)
     target_link_libraries(mcp_model_test PRIVATE graph3d_io)

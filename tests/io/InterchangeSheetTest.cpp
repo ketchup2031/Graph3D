@@ -200,8 +200,11 @@ void sheetMetal(const QDir& directory)
         "Wrong cut or bend geometry");
     check(draft.paper.eskd && draft.paper.font == DrawingFont::Technical && draft.paper.portrait,
           "Flat drawing did not use the ESKD defaults");
-    check(io::exportDxf(directory.filePath("bracket-cut.dxf"),io::flatDrawing(bracket, false)) == 0,
-          "Flat pattern DXF is incomplete");
+    const auto flatDxf = directory.filePath("bracket-cut.dxf");
+    const auto flatReport = io::exportDxfReport(flatDxf, io::flatDrawing(bracket, false));
+    check(flatReport.size() == 1 && flatReport.value("Technical requirements") == 1
+        && io::importDxf(flatDxf).drawing.items.size() == 4,
+        "Flat pattern DXF lost geometry or omitted its formatting report");
     DraftItem note{DraftKind::Text,{100,100}};
     note.text = "Shop note";
     note.id = QUuid::createUuid();

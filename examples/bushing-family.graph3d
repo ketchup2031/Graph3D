@@ -4,7 +4,7 @@
   "unit": "mm",
   "configuration": {
     "variables": { "outer": "30", "wall": "3", "inner": "outer - 2*wall", "height": "8" },
-    "variants": { "Small": { "outer": "30" }, "Large": { "outer": "40" } },
+    "variants": { "Small": { "outer": "30" }, "Medium": { "outer": "35" }, "Large": { "outer": "40" } },
     "active": "Small",
     "bindings": {
       "1": { "dimension.1": "outer", "dimension.2": "inner" },

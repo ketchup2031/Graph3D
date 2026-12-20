@@ -1,4 +1,10 @@
 {
+  "Sheet frame and title block": "Рамка листа и основная надпись",
+  "Technical requirements": "Технические требования",
+  "Model view association": "Связь вида с моделью",
+  "DIMENSION editable formatting": "Оформление редактируемых размеров",
+  "The file has no declared units. Coordinates were interpreted as millimetres.": "В файле не указаны единицы измерения. Координаты прочитаны в миллиметрах.",
+  "Items that could not be transferred as authored: %1": "Элементы, которые переданы с изменениями или пропущены: %1",
   "Go to first failed operation": "Перейти к первой операции с ошибкой",
   "Replace operation support…": "Заменить опору операции…",
   "First failed operation: %1. %2": "Первая операция с ошибкой: %1. %2",

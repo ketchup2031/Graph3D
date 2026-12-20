@@ -69,7 +69,7 @@ QString labelName(const TDF_Label& label)
 }
 }
 
-void writeStructuredStep(const QString& path,const document::Document& document)
+void writeStructuredStep(const QString& path,const document::Document& document, int bodyId)
 {
     auto doc=newXde();
     const auto shapes=XCAFDoc_DocumentTool::ShapeTool(doc->Main());
@@ -86,7 +86,7 @@ void writeStructuredStep(const QString& path,const document::Document& document)
     };
     bool hasGeometry = false;
     for(const auto& object:document.objects()){
-        if(!object.visible || (!document::isBody(object.parameters) && !document::isSurface(object.parameters)
+        if((bodyId ? object.id != bodyId : !object.visible) || (!document::isBody(object.parameters) && !document::isSurface(object.parameters)
             && !std::holds_alternative<geometry::SpatialCurve>(object.parameters))) continue;
         if (object.status != document::Status::Ready || object.shape.IsNull()) {
             fileError(QStringLiteral("Visible geometry #%1 has an error. Fix or hide it before exporting.").arg(object.id));
@@ -106,6 +106,15 @@ void writeStructuredStep(const QString& path,const document::Document& document)
     if(!writer.Transfer(doc,parameters) || writer.WriteStream(stream)!=IFSelect_RetDone || !stream)
         fileError(QStringLiteral("Open CASCADE could not write the structured STEP file."));
     writeFile(path,QByteArray::fromStdString(stream.str()));
+}
+
+void exportStepBody(const QString& path, const document::Document& model, int bodyId)
+{
+    const auto* body = model.find(bodyId);
+    if (!body || !document::isBody(body->parameters)) {
+        fileError(QStringLiteral("Select a body to export to STEP."));
+    }
+    writeStructuredStep(path, model, bodyId);
 }
 
 std::vector<Node> readStepTree(const QString& path)

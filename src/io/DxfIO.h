@@ -10,6 +10,8 @@ struct DxfDrawing {
     int skipped = 0;
     bool beyondSheet = false;
     QMap<QString,int> losses;
+    std::vector<QPointF> sheetShifts; // Offset applied by the drawing editor when fitting each sheet.
+    bool assumedMillimetres = false;
 };
 
 DxfDrawing importDxf(const QString& path);

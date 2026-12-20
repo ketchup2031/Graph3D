@@ -842,6 +842,9 @@ bool DraftWindow::importDxf(const QString& path)
         replaceDrawing(std::move(loaded.drawing));
         history_.resetClean();
         QString message = tr("Imported %1").arg(QFileInfo(path).fileName());
+        if (loaded.assumedMillimetres) {
+            message += QLatin1Char(' ') + tr("The file has no declared units. Coordinates were interpreted as millimetres.");
+        }
         if (!loaded.losses.isEmpty()) {
             QMessageBox::information(this, tr("CAD exchange report"),
                 tr("Unsupported entities skipped: %1").arg(describeCadLosses(loaded.losses)));
@@ -876,7 +879,7 @@ void DraftWindow::exportCad(bool allSheets, bool dwg)
         const auto losses = dwg ? io::exportDwg(path, draft) : io::exportDxfReport(path, draft, allSheets);
         if (!losses.isEmpty()) {
             QMessageBox::information(this, tr("CAD exchange report"),
-                tr("Unsupported entities skipped: %1").arg(describeCadLosses(losses)));
+                tr("Items that could not be transferred as authored: %1").arg(describeCadLosses(losses)));
         }
         statusBar()->showMessage(tr("Exported %1").arg(QFileInfo(path).fileName()));
     } catch (const std::exception& error) {

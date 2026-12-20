@@ -85,6 +85,8 @@ sudo pacman -U ./graph3d-0.3.0-1-x86_64.pkg.tar.zst
 
 ## Обмен DXF и DWG
 
+Для массового выпуска STEP и PDF по исполнениям и сверки STEP, DXF и DWG используйте `graph3d-cli`. Команды и контрольный сценарий приведены в [руководстве по автоматизации](docs/automation.md).
+
 - Откройте `.dxf` или `.dwg` через **Open** или **File → Import DXF or DWG…**.
   Для сохранения правок в Graph3D выберите `.g3draw`.
 - **File → Export current sheet to DXF…** записывает выбранный лист в миллиметрах.

@@ -23,6 +23,7 @@ $ffmpeg = if ([IO.Path]::IsPathRooted($FFmpegDirectory)) { $FFmpegDirectory } el
 $tiff = if ([IO.Path]::IsPathRooted($TIFFDirectory)) { $TIFFDirectory } else { Join-Path $repo $TIFFDirectory }
 $exe = Get-Item -LiteralPath (Join-Path $build 'Graph3D.exe')
 $mcpExe = Get-Item -LiteralPath (Join-Path $build 'graph3d-mcp.exe')
+$cliExe = Get-Item -LiteralPath (Join-Path $build 'graph3d-cli.exe')
 $cache = Get-Content -LiteralPath (Join-Path $build 'CMakeCache.txt')
 if ($cache -notcontains 'CMAKE_BUILD_TYPE:STRING=Release') {
     throw 'Configure the installer build with CMAKE_BUILD_TYPE=Release.'
@@ -38,6 +39,8 @@ try {
     Copy-Item -LiteralPath $exe.FullName -Destination $installedExe
     $installedMcp = Join-Path $stage $mcpExe.Name
     Copy-Item -LiteralPath $mcpExe.FullName -Destination $installedMcp
+    $installedCli = Join-Path $stage $cliExe.Name
+    Copy-Item -LiteralPath $cliExe.FullName -Destination $installedCli
     $null = New-Item -ItemType Directory (Join-Path $stage 'licenses')
     Copy-Item -LiteralPath (Join-Path $repo 'THIRD_PARTY_NOTICES.md') -Destination $stage
     foreach ($license in @('DejaVu-LICENSE.txt', 'Graph3DTechnical-OFL.txt')) {
@@ -45,6 +48,7 @@ try {
     }
     Copy-Item -LiteralPath (Join-Path $repo 'examples') -Destination $stage -Recurse
     Copy-Item -LiteralPath (Join-Path $repo 'docs/mcp.md') -Destination $stage
+    Copy-Item -LiteralPath (Join-Path $repo 'docs/automation.md') -Destination $stage
 
     $queue = [Collections.Generic.Queue[string]]::new()
     $bundled = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -53,6 +57,7 @@ try {
     $includesTiff = $false
     $queue.Enqueue($installedExe)
     $queue.Enqueue($installedMcp)
+    $queue.Enqueue($installedCli)
     foreach ($plugin in @('platforms/qwindows.dll', 'platforms/qoffscreen.dll', 'styles/qmodernwindowsstyle.dll')) {
         $relative = "share/qt6/plugins/$plugin"
         $original = Join-Path $ucrt $relative

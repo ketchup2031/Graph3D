@@ -1,4 +1,5 @@
 #include "mcp/ModelTools.h"
+#include "io/ConsoleOutput.h"
 
 #include <Standard_Failure.hxx>
 
@@ -9,12 +10,6 @@
 
 #include <cstdio>
 #include <iostream>
-
-#ifdef Q_OS_WIN
-#include <io.h>
-#else
-#include <unistd.h>
-#endif
 
 namespace {
 
@@ -120,16 +115,8 @@ int main(int argc, char** argv)
     }
     // OCCT translators can print progress on stdout. Reserve the original
     // descriptor for protocol frames before loading Qt or any CAD code.
-#ifdef Q_OS_WIN
-    const int protocol = _dup(_fileno(stdout));
-    if (protocol < 0 || _dup2(_fileno(stderr), _fileno(stdout)) != 0) { return 2; }
-#else
-    const int protocol = dup(STDOUT_FILENO);
-    if (protocol < 0 || dup2(STDERR_FILENO, STDOUT_FILENO) < 0) { return 2; }
-#endif
     QFile input, output;
-    if (!input.open(stdin, QIODevice::ReadOnly) ||
-        !output.open(protocol, QIODevice::WriteOnly | QIODevice::Unbuffered, QFileDevice::AutoCloseHandle)) {
+    if (!input.open(stdin, QIODevice::ReadOnly) || !graph3d::io::reserveConsoleOutput(output)) {
         return 2;
     }
     qputenv("QT_QPA_PLATFORM", "offscreen");

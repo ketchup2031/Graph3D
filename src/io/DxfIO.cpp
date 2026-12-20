@@ -109,6 +109,26 @@ QString encoded(const QString& text)
     return result;
 }
 
+QString windows1251(const QByteArray& bytes)
+{
+    constexpr std::array<char16_t, 64> upper{
+        0x0402, 0x0403, 0x201a, 0x0453, 0x201e, 0x2026, 0x2020, 0x2021,
+        0x20ac, 0x2030, 0x0409, 0x2039, 0x040a, 0x040c, 0x040b, 0x040f,
+        0x0452, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014,
+        0xfffd, 0x2122, 0x0459, 0x203a, 0x045a, 0x045c, 0x045b, 0x045f,
+        0x00a0, 0x040e, 0x045e, 0x0408, 0x00a4, 0x0490, 0x00a6, 0x00a7,
+        0x0401, 0x00a9, 0x0404, 0x00ab, 0x00ac, 0x00ad, 0x00ae, 0x0407,
+        0x00b0, 0x00b1, 0x0406, 0x0456, 0x0491, 0x00b5, 0x00b6, 0x00b7,
+        0x0451, 0x2116, 0x0454, 0x00bb, 0x0458, 0x0405, 0x0455, 0x0457};
+    QString result;
+    result.reserve(bytes.size());
+    for (const unsigned char byte : bytes) {
+        result.append(QChar(byte < 0x80 ? static_cast<char16_t>(byte)
+            : byte < 0xc0 ? upper[byte - 0x80] : static_cast<char16_t>(0x0410 + byte - 0xc0)));
+    }
+    return result;
+}
+
 std::vector<Pair> parse(const QByteArray& bytes)
 {
     if (bytes.startsWith("AutoCAD Binary DXF")) {
@@ -117,7 +137,8 @@ std::vector<Pair> parse(const QByteArray& bytes)
     QStringDecoder utf8(QStringDecoder::Utf8);
     QString text = utf8.decode(bytes);
     if (utf8.hasError()) {
-        text = QString::fromLocal8Bit(bytes);
+        static const QRegularExpression cyrillic(QStringLiteral(R"(\$DWGCODEPAGE[ \t]*\r?\n[ \t]*3[ \t]*\r?\n[ \t]*ANSI_1251\b)"));
+        text = text.contains(cyrillic) ? windows1251(bytes) : QString::fromLocal8Bit(bytes);
     }
     const auto lines = QStringView(text).split(u'\n');
     qsizetype length = lines.size();
@@ -185,7 +206,7 @@ std::vector<Record> records(Record section)
     return result;
 }
 
-double mmPerUnit(Record header)
+std::pair<double, bool> mmPerUnit(Record header)
 {
     for (std::size_t i = 0; i + 1 < header.size(); ++i) {
         if (header[i].code != 9 || header[i].value != "$INSUNITS") {
@@ -198,9 +219,9 @@ double mmPerUnit(Record header)
         if (unit < 0 || unit >= static_cast<int>(units.size())) {
             invalid();
         }
-        return units[unit];
+        return {units[unit], unit == 0};
     }
-    return 1;
+    return {1, true};
 }
 
 DraftStroke strokeType(const QString& text)
@@ -222,7 +243,12 @@ struct Vertex {
 
 class Reader {
 public:
-    explicit Reader(Record header) : scale(mmPerUnit(header)) {}
+    explicit Reader(Record header)
+    {
+        const auto [millimetres, assumed] = mmPerUnit(header);
+        scale = millimetres;
+        result.assumedMillimetres = assumed;
+    }
     void skip(QString type) { ++result.skipped; ++result.losses[type]; }
     QHash<QString,std::vector<Record>> blocks;
     QSet<QString> expanding;
@@ -788,7 +814,7 @@ QRectF boundsOf(const DraftItem& item)
     return path.boundingRect();
 }
 
-void fitImported(DxfDrawing& result)
+QPointF fitImported(DxfDrawing& result)
 {
     if (result.drawing.items.empty()) {
         fileError(QStringLiteral("DXF contains no supported 2D geometry."));
@@ -803,8 +829,8 @@ void fitImported(DxfDrawing& result)
     const auto page = draftSize(result.drawing);
     result.beyondSheet = bounds.width() > page.width() - 35 || bounds.height() > page.height() - 40;
     const bool fits = QRectF(20, 5, page.width() - 25, page.height() - 10).contains(bounds);
+    const auto shift = fits ? QPointF{} : QPointF(25, 10) - bounds.topLeft();
     if (!fits) {
-        const auto shift = QPointF(25, 10) - bounds.topLeft();
         for (auto& item : result.drawing.items) {
             item.a+=shift;
             if(item.kind!=DraftKind::Fragment) { item.b+=shift; item.label+=shift; }
@@ -823,6 +849,7 @@ void fitImported(DxfDrawing& result)
             fileError(QStringLiteral("DXF contains invalid or out-of-range drawing geometry."));
         }
     }
+    return shift;
 }
 
 }  // namespace
@@ -916,6 +943,7 @@ DxfDrawing importDxf(const QString& path)
     if (layouts.size() > maxSheets) { fileError(QStringLiteral("DXF contains too many layouts.")); }
     if (layouts.removeAll(QString{})) { layouts.prepend(QString{}); }
     DxfDrawing result;
+    result.assumedMillimetres = reader.result.assumedMillimetres;
     bool hasGeometry = false, first = true;
     for (const auto& layout : layouts) {
         Reader part = reader;
@@ -941,13 +969,15 @@ DxfDrawing importDxf(const QString& path)
         for (auto it = part.result.losses.cbegin(); it != part.result.losses.cend(); ++it) {
             result.losses[it.key()] += it.value();
         }
+        QPointF shift;
         if (!part.result.drawing.items.empty()) {
-            fitImported(part.result);
+            shift = fitImported(part.result);
             hasGeometry = true;
         } else if (layout.isEmpty()) {
             continue;
         }
         result.beyondSheet = result.beyondSheet || part.result.beyondSheet;
+        result.sheetShifts.push_back(shift);
         part.result.drawing.title = layout.isEmpty() ? QFileInfo(path).completeBaseName().left(200) : decoded(layout).left(200);
         if (first) { result.drawing = std::move(part.result.drawing); first = false; }
         else { result.drawing.additionalSheets.push_back(std::move(part.result.drawing)); }
@@ -1078,6 +1108,8 @@ QMap<QString,int> exportDxfReport(const QString& path, const Draft& sheet, bool 
         const bool projected = page.modelViews && !layer.isEmpty() && writer.projectedViews(*page.modelViews, layer.front());
         if(projected) ++written;
         if (page.paper.font != DrawingFont::Default) { ++losses["Drawing font"]; }
+        if (page.paper.eskd || page.paper.titleBlock) { ++losses["Sheet frame and title block"]; }
+        if (!page.paper.requirements.isEmpty()) { ++losses["Technical requirements"]; }
         const DraftGeometry geometry(page);
         for (const auto& item : page.items) {
             if (!validItem(item) || item.layer < 0 || item.layer >= layer.size()) {
@@ -1089,12 +1121,18 @@ QMap<QString,int> exportDxfReport(const QString& path, const Draft& sheet, bool 
             if (exported.lostReference || !writer.write(exported, layer[item.layer], blockNames.value(&item))) ++losses[draftKindName(item.kind)];
             else {
                 ++written;
-                if(isDimension(item.kind) && (item.anchorA||item.anchorB||item.anchorC)) ++losses["DIMENSION association"];
+                if (isDimension(item.kind)) {
+                    if (item.anchorA || item.anchorB || item.anchorC) { ++losses["DIMENSION association"]; }
+                    if (item.dimensionNote != DimensionNote{} || exported.measurementScale != 1) {
+                        ++losses["DIMENSION editable formatting"];
+                    }
+                }
             }
         }
         const auto& model=page.modelViews;
         if(model) {
             if(!projected) ++losses["Model view"];
+            else { ++losses["Model view association"]; }
             if(model->dimensions) ++losses["Automatic dimensions"];
             if (!model->annotations.empty()) { losses["3D annotations"] += static_cast<int>(model->annotations.size()); }
             if(model->detail||model->local) ++losses["Detail or local section"];

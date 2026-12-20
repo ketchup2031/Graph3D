@@ -29,7 +29,7 @@
 #include <sstream>
 
 namespace graph3d::io {
-void writeStructuredStep(const QString& path,const document::Document& document);
+void writeStructuredStep(const QString& path,const document::Document& document, int bodyId);
 void writeIges(const QString& path,const TopoDS_Shape& shape);
 namespace {
 
@@ -144,7 +144,7 @@ void exportVisible(const QString& path, const document::Document& document, Exch
 {
     try {
         switch (format) {
-        case ExchangeFormat::Step: writeStructuredStep(path, document); break;
+        case ExchangeFormat::Step: writeStructuredStep(path, document, 0); break;
         case ExchangeFormat::Stl: writeStl(path, visibleSolids(document)); break;
         case ExchangeFormat::Iges: writeIges(path, visibleSolids(document)); break;
         }
