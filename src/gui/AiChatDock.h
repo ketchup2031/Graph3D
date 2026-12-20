@@ -12,6 +12,7 @@
 #include <functional>
 
 class QLabel;
+class QComboBox;
 class QLineEdit;
 class QNetworkReply;
 class QPlainTextEdit;
@@ -46,6 +47,10 @@ protected:
 
 private:
     void send();
+    void loadModels();
+    void startRequest(QNetworkReply* reply);
+    void showModels(const QJsonObject& response);
+    bool checkKey(const QString& key);
     void receive(QNetworkReply* reply);
     void confirm();
     void discard();
@@ -69,7 +74,8 @@ private:
     std::optional<ai::ExportProposal> exportProposal_;
     QJsonArray conversation_;
     QLineEdit* key_;
-    QLineEdit* model_;
+    QComboBox* model_;
+    QPushButton* loadModels_;
     QPlainTextEdit* transcript_;
     QPlainTextEdit* prompt_;
     QLabel* preview_ = nullptr;

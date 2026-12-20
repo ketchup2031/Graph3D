@@ -6,6 +6,7 @@
 #include <TopExp_Explorer.hxx>
 
 #include <QApplication>
+#include <QComboBox>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -60,15 +61,18 @@ public:
                 data += client->readAll();
                 const auto headerEnd = data.indexOf("\r\n\r\n");
                 if (headerEnd < 0) { return; }
-                int length = -1;
+                int length = data.startsWith("GET ") ? 0 : -1;
                 for (const auto& line : data.first(headerEnd).split('\n')) {
                     if (line.toLower().startsWith("content-length:")) { length = line.sliced(15).trimmed().toInt(); }
                 }
                 if (length < 0 || data.size() < headerEnd + 4 + length) { return; }
                 authenticated = data.first(headerEnd).contains("Bearer local-test-key");
+                lastRoute = data.first(headerEnd).split('\n').value(0).trimmed();
+                ++requests;
                 lastRequest = QJsonDocument::fromJson(data.sliced(headerEnd + 4, length)).object();
                 const auto json = QJsonDocument(response).toJson(QJsonDocument::Compact);
-                client->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: "
+                client->write(QByteArray("HTTP/1.1 ") + responseStatus
+                    + "\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: "
                     + QByteArray::number(json.size()) + "\r\n\r\n" + json);
                 client->disconnectFromHost();
             });
@@ -85,6 +89,9 @@ public:
     }
 
     QJsonObject response, lastRequest;
+    QByteArray responseStatus = "200 OK";
+    QByteArray lastRoute;
+    int requests = 0;
     bool authenticated = false;
 };
 
@@ -119,7 +126,9 @@ void scenario(const QString& variantsFile)
     }, [&] { return directory.path(); }, api.address());
     dock.resize(430, 700);
     dock.show();
-    dock.findChild<QLineEdit*>("aiApiKey")->setText("local-test-key");
+    auto* key = dock.findChild<QLineEdit*>("aiApiKey");
+    auto* models = dock.findChild<QComboBox*>("aiModel");
+    auto* load = dock.findChild<QPushButton*>("aiLoadModels");
     auto* prompt = dock.findChild<QPlainTextEdit*>("aiPrompt");
     auto* send = dock.findChild<QPushButton*>("aiSend");
     auto* apply = dock.findChild<QPushButton*>("aiApply");
@@ -127,6 +136,28 @@ void scenario(const QString& variantsFile)
     auto* transcript = dock.findChild<QPlainTextEdit*>("aiTranscript");
     auto* image = dock.findChild<QLabel*>("aiPreview");
     auto* status = dock.findChild<QLabel*>("aiStatus");
+    key->setText("agt_codex_test_placeholder");
+    load->click();
+    check(status->text().contains("Codex token") && api.requests == 0, "A Codex token was sent to the OpenAI API");
+    key->setText("local-test-key");
+    api.responseStatus = "401 Unauthorized";
+    api.response = {{"error", QJsonObject{{"code", "invalid_api_key"}, {"message", "local-test-key"}}}};
+    load->click();
+    check(until([&] { return status->text().contains("401"); }) && !status->text().contains("local-test-key"),
+          "The key error is missing or reveals the supplied credential");
+    api.responseStatus = "200 OK";
+    api.response = {{"data", QJsonArray{QJsonObject{{"id", "gpt-4.1-mini"}},
+        QJsonObject{{"id", "gpt-4o-realtime-preview"}}, QJsonObject{{"id", "text-embedding-3-small"}},
+        QJsonObject{{"id", "gpt-5.2"}}, QJsonObject{{"id", "gpt-5.2"}}}}};
+    load->click();
+    check(until([&] { return models->count() == 2; }) && api.authenticated
+        && api.lastRoute.startsWith("GET /v1/models "), "Model discovery did not load the filtered, authenticated list");
+    key->setText("other-local-test-key");
+    check(models->count() == 0, "Models from the previous key were reused");
+    key->setText("local-test-key");
+    load->click();
+    check(until([&] { return models->count() == 2; }), "The list did not reload");
+    models->setCurrentText("gpt-5.2");
     const auto ask = [&](const QString& question) {
         prompt->setPlainText(question);
         check(send->isEnabled(), "Chat Send was disabled unexpectedly");
@@ -140,6 +171,8 @@ void scenario(const QString& variantsFile)
     ask("Build a five-hole flange");
     check(until([&] { return apply->isVisible() && !image->pixmap().isNull(); }), "No rendered proposal appeared");
     check(api.authenticated && api.lastRequest.value("tools").toArray().size() == 2, "Request did not advertise tools or send authorization");
+    check(api.lastRoute.startsWith("POST /v1/responses ") && api.lastRequest.value("model") == "gpt-5.2",
+          "The selected model was not sent with the message");
     check(api.lastRequest.value("store") == false && model.objects().empty(), "Preview modified the live model");
     discard->click();
     check(!apply->isVisible() && model.objects().empty(), "Discard changed the live model");

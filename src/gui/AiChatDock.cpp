@@ -6,6 +6,7 @@
 #include <Standard_Failure.hxx>
 
 #include <QApplication>
+#include <QComboBox>
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -17,6 +18,7 @@
 #include <QNetworkRequest>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QScopeGuard>
 #include <QScrollBar>
 #include <QTextCursor>
@@ -35,6 +37,24 @@ bool safeKey(const QString& key)
         if (c.unicode() <= 32 || c.unicode() >= 127) { return false; }
     }
     return true;
+}
+
+QNetworkRequest openAiRequest(const QUrl& endpoint, const QString& key)
+{
+    QNetworkRequest request(endpoint);
+    request.setRawHeader("Authorization", QByteArray("Bearer ") + key.toLatin1());
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+    request.setTransferTimeout(60000);
+    return request;
+}
+
+bool likelyToolModel(const QString& id)
+{
+    static const QRegularExpression families(
+        QStringLiteral(R"(^(gpt-[45](?:[.-]|$)|o[134](?:-|$)|codex-mini(?:-|$)))"));
+    static const QRegularExpression specialized(
+        QStringLiteral(R"((?:^|-)(?:audio|realtime|transcribe|tts|search|image|deep-research|moderation)(?:-|$))"));
+    return id.size() <= 128 && families.match(id).hasMatch() && !specialized.match(id).hasMatch();
 }
 
 }  // namespace
@@ -57,14 +77,24 @@ AiChatDock::AiChatDock(QWidget* parent, ReadContext read, Apply apply, ChooseDir
     key_->setToolTip(tr("The key stays in this session. You can also set OPENAI_API_KEY before starting Graph3D."));
     key_->setMaxLength(1024);
     key_->setText(qEnvironmentVariable("OPENAI_API_KEY"));
-    model_ = new QLineEdit(body);
+    model_ = new QComboBox(body);
     model_->setObjectName("aiModel");
     model_->setAccessibleName(tr("API model"));
-    model_->setMaxLength(128);
-    model_->setText(userSettings().value("assistant/model", "gpt-4.1-mini").toString());
+    model_->setEditable(true);
+    model_->setInsertPolicy(QComboBox::NoInsert);
+    model_->lineEdit()->setMaxLength(128);
+    model_->setEditText(userSettings().value("assistant/model", "gpt-4.1-mini").toString());
+    model_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    model_->setMinimumContentsLength(12);
     connection->addWidget(key_, 1);
-    connection->addWidget(model_, 1);
+    loadModels_ = new QPushButton(tr("Load models"), body);
+    loadModels_->setObjectName("aiLoadModels");
+    connection->addWidget(loadModels_);
     layout->addLayout(connection);
+    auto* models = new QHBoxLayout;
+    models->addWidget(new QLabel(tr("API model"), body));
+    models->addWidget(model_, 1);
+    layout->addLayout(models);
     auto* dataNote = new QLabel(tr("Sending shares your prompt and the current operation parameters with OpenAI."), body);
     dataNote->setWordWrap(true);
     layout->addWidget(dataNote);
@@ -109,6 +139,18 @@ AiChatDock::AiChatDock(QWidget* parent, ReadContext read, Apply apply, ChooseDir
     layout->addLayout(controls);
     setWidget(body);
     connect(send_, &QPushButton::clicked, this, &AiChatDock::send);
+    connect(loadModels_, &QPushButton::clicked, this, &AiChatDock::loadModels);
+    connect(key_, &QLineEdit::textChanged, this, [this] {
+        model_->clear();
+        model_->setEditText(userSettings().value("assistant/model", "gpt-4.1-mini").toString());
+        if (auto* running = reply_.data(); running && running->operation() == QNetworkAccessManager::GetOperation) {
+            reply_.clear();
+            running->abort();
+            response_.clear();
+            report_->clear();
+        }
+        refresh();
+    });
     connect(cancel_, &QPushButton::clicked, this, [this] {
         if (auto* canceled = reply_.data()) {
             reply_.clear();
@@ -124,17 +166,78 @@ AiChatDock::AiChatDock(QWidget* parent, ReadContext read, Apply apply, ChooseDir
     refresh();
 }
 
+bool AiChatDock::checkKey(const QString& key)
+{
+    if (key.startsWith("agt_")) {
+        report_->setText(tr("This looks like a Codex token. Use an OpenAI Platform API key for the built-in chat."));
+        return false;
+    }
+    if (!safeKey(key)) {
+        report_->setText(tr("Enter your OpenAI Platform API key."));
+        return false;
+    }
+    return true;
+}
+
+void AiChatDock::loadModels()
+{
+    if (reply_ || modelProposal_ || exportProposal_) { return; }
+    const auto key = key_->text().trimmed();
+    if (!checkKey(key)) { return; }
+    auto endpoint = endpoint_;
+    endpoint.setPath(endpoint.path().section('/', 0, -2) + "/models");
+    report_->setText(tr("Loading models from OpenAI…"));
+    startRequest(network_.get(openAiRequest(endpoint, key)));
+}
+
+void AiChatDock::startRequest(QNetworkReply* started)
+{
+    response_.clear();
+    responseTooLarge_ = false;
+    reply_ = started;
+    connect(started, &QNetworkReply::readyRead, this, [this, started] {
+        if (started != reply_) { return; }
+        response_ += started->readAll();
+        if (response_.size() > replyLimit) {
+            responseTooLarge_ = true;
+            started->abort();
+        }
+    });
+    connect(started, &QNetworkReply::finished, this, [this, started] { receive(started); });
+    refresh();
+}
+
+void AiChatDock::showModels(const QJsonObject& response)
+{
+    if (!response.value("data").isArray()) { throw std::invalid_argument("OpenAI returned an invalid model list."); }
+    QStringList names;
+    for (const auto entry : response.value("data").toArray()) {
+        const auto id = entry.toObject().value("id").toString();
+        if (likelyToolModel(id)) { names.append(id); }
+    }
+    names.removeDuplicates();
+    names.sort();
+    const auto previous = model_->currentText().trimmed();
+    model_->clear();
+    model_->addItems(names);
+    if (names.contains(previous) || names.isEmpty()) { model_->setEditText(previous); }
+    else if (names.contains("gpt-4.1-mini")) { model_->setCurrentText("gpt-4.1-mini"); }
+    report_->setText(names.isEmpty() ? tr("No suggested CAD chat models were listed. You can enter a model ID manually.")
+                                    : tr("Available models loaded. Select a model and send a message."));
+}
+
 void AiChatDock::send()
 {
     if (reply_ || modelProposal_ || exportProposal_) { return; }
     auto current = read_();
     if (!current.available) { return; }
     const auto message = prompt_->toPlainText().trimmed();
-    const auto model = model_->text().trimmed();
+    const auto model = model_->currentText().trimmed();
     const auto key = key_->text().trimmed();
     if (message.isEmpty()) { return; }
-    if (message.size() > promptLimit || !safeKey(key) || model.isEmpty()) {
-        report_->setText(tr("Enter a valid API key, model name and a request of up to 6000 characters."));
+    if (!checkKey(key)) { return; }
+    if (message.size() > promptLimit || model.isEmpty()) {
+        report_->setText(tr("Enter a model name and a request of up to 6000 characters."));
         return;
     }
     if (message.contains(key)) {
@@ -145,26 +248,11 @@ void AiChatDock::send()
     messages.append(QJsonObject{{"role", "user"}, {"content", message}});
     try {
         const auto body = ai::request(model, messages, current.source.document, current.selected);
-        QNetworkRequest request(endpoint_);
+        auto request = openAiRequest(endpoint_, key);
         request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
-        request.setRawHeader("Authorization", QByteArray("Bearer ") + key.toLatin1());
-        request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
-        request.setTransferTimeout(60000);
         current.source.document.clearHistory();
         context_ = std::move(current);
-        response_.clear();
-        responseTooLarge_ = false;
-        auto* started = network_.post(request, QJsonDocument(body).toJson(QJsonDocument::Compact));
-        reply_ = started;
-        connect(started, &QNetworkReply::readyRead, this, [this, started] {
-            if (started != reply_) { return; }
-            response_ += started->readAll();
-            if (response_.size() > replyLimit) {
-                responseTooLarge_ = true;
-                started->abort();
-            }
-        });
-        connect(started, &QNetworkReply::finished, this, [this, started] { receive(started); });
+        startRequest(network_.post(request, QJsonDocument(body).toJson(QJsonDocument::Compact)));
         userSettings().setValue("assistant/model", model);
         remember("user", message);
         append(tr("You"), message);
@@ -183,20 +271,36 @@ void AiChatDock::receive(QNetworkReply* reply)
     reply_.clear();
     response_ += reply->readAll();
     const auto status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    const bool listing = reply->operation() == QNetworkAccessManager::GetOperation;
     try {
         if (responseTooLarge_ || response_.size() > replyLimit) {
             throw std::invalid_argument("OpenAI returned too much data.");
         }
         if (reply->error() != QNetworkReply::NoError || status != 200) {
-            report_->setText(status == 401 ? tr("OpenAI rejected the API key.")
-                : status ? tr("OpenAI request failed (HTTP %1).").arg(status)
-                         : tr("Could not reach OpenAI. Check the connection and try again."));
+            const auto code = QJsonDocument::fromJson(response_).object().value("error").toObject().value("code").toString();
+            if (status == 401) {
+                report_->setText(tr("OpenAI rejected the key (401). Check the API key in OpenAI Platform."));
+            } else if (code == "model_not_found") {
+                report_->setText(tr("This key cannot use the selected model. Load the model list and choose another."));
+            } else if (status == 403) {
+                report_->setText(tr("The API key is missing the permissions for this request (403)."));
+            } else if (code == "insufficient_quota") {
+                report_->setText(tr("The OpenAI API project has no available quota. Check API billing."));
+            } else {
+                report_->setText(status ? tr("OpenAI request failed (HTTP %1).").arg(status)
+                                      : tr("Could not reach OpenAI. Check the connection and try again."));
+            }
             clearProposal();
             refresh();
             return;
         }
         const auto data = QJsonDocument::fromJson(response_);
         response_.clear();
+        if (listing) {
+            showModels(data.object());
+            refresh();
+            return;
+        }
         const auto response = ai::parseReply(data.object());
         if (!response.text.isEmpty()) {
             append(tr("Assistant"), response.text);
@@ -363,6 +467,9 @@ void AiChatDock::refresh()
     applyButton_->setVisible(reviewing);
     discardButton_->setVisible(reviewing);
     cancel_->setVisible(reply_);
+    loadModels_->setEnabled(available_ && !reviewing && !reply_);
+    key_->setEnabled(!reply_ && !reviewing);
+    model_->setEnabled(!reply_ && !reviewing);
     send_->setEnabled(available_ && !reviewing && !reply_ && !prompt_->toPlainText().trimmed().isEmpty());
     preview_->setVisible(modelProposal_ && !modelProposal_->preview.isNull());
     updatePreview();
