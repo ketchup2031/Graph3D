@@ -39,6 +39,7 @@ constexpr int motionVersion = 11;
 constexpr int fastenerVersion = 12;
 constexpr int sheetMetalVersion = 13;
 constexpr int surfaceAnnotationVersion = 14;
+constexpr int axialMateVersion = 15;
 constexpr int maxObjects = 10000;
 constexpr int maxEntities = 10000;
 constexpr auto format = "Graph3D";
@@ -49,7 +50,7 @@ constexpr std::array primitives{"cube", "cylinder", "sphere"};
 constexpr std::array operations{"union", "difference", "intersection"};
 constexpr std::array treatments{"chamfer", "fillet"};
 constexpr std::array holeStyles{"straight", "counterbore", "countersink"};
-constexpr std::array mateModes{"align", "distance", "angle", "travel", "screw"};
+constexpr std::array mateModes{"align", "distance", "angle", "travel", "screw", "axial-distance"};
 constexpr std::array fastenerKinds{"bolt", "nut", "washer"};
 constexpr std::array constraints{"coincident", "horizontal", "vertical", "perpendicular", "length", "diameter", "projection",
     "tangent", "parallel", "equal", "symmetric", "angle", "fix-point"};
@@ -495,6 +496,9 @@ geometry::Mate decodeMate(const QJsonValue& value, int version)
     if (object.contains("mode")) {
         if (version < motionVersion) { fileError(QStringLiteral("This mate requires project format version 11.")); }
         mate.mode = parseName<geometry::MateMode>(object.value("mode"), mateModes, "mode");
+        if (mate.mode == geometry::MateMode::AxialDistance && version < axialMateVersion) {
+            fileError(QStringLiteral("This mate requires project format version 15."));
+        }
         mate.value = number(object.value("value"), "value");
         mate.minimum = number(object.value("minimum"), "minimum");
         mate.maximum = number(object.value("maximum"), "maximum");
@@ -987,7 +991,7 @@ document::Parameters decodeObject(const QJsonObject& object, int version, const 
 
 }  // namespace
 
-void saveProject(const QString& path, const document::Document& document)
+QByteArray encodeProject(const document::Document& document, const QString& path)
 {
     if (document.objects().size() > maxObjects) {
         fileError(QStringLiteral("Too many objects in this project."));
@@ -1009,9 +1013,13 @@ void saveProject(const QString& path, const document::Document& document)
                 || std::ranges::any_of(sketch->constraints, [](const auto& c) {
                     return c.kind > geometry::ConstraintKind::OnProjection;
                 }));
-            if (std::holds_alternative<geometry::SpatialCurve>(object.parameters) || std::holds_alternative<document::Surface>(object.parameters)
+            if (assembly && std::ranges::any_of(assembly->mates, [](const auto& mate) {
+                return mate.mode == geometry::MateMode::AxialDistance;
+            })) {
+                version = axialMateVersion;
+            } else if (std::holds_alternative<geometry::SpatialCurve>(object.parameters) || std::holds_alternative<document::Surface>(object.parameters)
                 || std::holds_alternative<document::ImportedSurface>(object.parameters) || std::holds_alternative<document::Annotation3d>(object.parameters)) {
-                version = surfaceAnnotationVersion;
+                version = std::max(version, surfaceAnnotationVersion);
             } else if (std::holds_alternative<geometry::SheetMetal>(object.parameters) || std::holds_alternative<document::ImportedMesh>(object.parameters)
                 || (assembly && assembly->components.size()==1) || object.properties.color) {
                 version = std::max(version, sheetMetalVersion);
@@ -1077,7 +1085,12 @@ void saveProject(const QString& path, const document::Document& document)
     if (data.size() > fileLimit) {
         fileError(QStringLiteral("Project exceeds the 64 MiB format limit."));
     }
-    writeFile(path, data);
+    return data;
+}
+
+void saveProject(const QString& path, const document::Document& document)
+{
+    writeFile(path, encodeProject(document, path));
 }
 
 document::Document openProject(const QString& path)
@@ -1101,7 +1114,8 @@ document::Document decodeProject(const QByteArray& data, const QString& path)
          && parsedVersion != transformVersion && parsedVersion != assemblyVersion && parsedVersion != sketchVersion
          && parsedVersion != advancedVersion && parsedVersion != linkedVersion && parsedVersion != curveSketchVersion
          && parsedVersion != configurationVersion && parsedVersion != machiningVersion && parsedVersion != motionVersion
-         && parsedVersion != fastenerVersion && parsedVersion != sheetMetalVersion && parsedVersion != surfaceAnnotationVersion)
+         && parsedVersion != fastenerVersion && parsedVersion != sheetMetalVersion && parsedVersion != surfaceAnnotationVersion
+         && parsedVersion != axialMateVersion)
         || root.value("unit").toString() != "mm") {
         fileError(QStringLiteral("Unsupported Graph3D project format version or unit."));
     }

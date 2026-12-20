@@ -799,7 +799,7 @@ void fitImported(DxfDrawing& result)
         bounds.setCoords(std::min(bounds.left(), other.left()), std::min(bounds.top(), other.top()),
             std::max(bounds.right(), other.right()), std::max(bounds.bottom(), other.bottom()));
     }
-    result.drawing.a3 = bounds.width() > 255 || bounds.height() > 166;
+    result.drawing.format = bounds.width() > 255 || bounds.height() > 166 ? DraftFormat::A3 : DraftFormat::A4;
     const auto page = draftSize(result.drawing);
     result.beyondSheet = bounds.width() > page.width() - 35 || bounds.height() > page.height() - 40;
     const bool fits = QRectF(20, 5, page.width() - 25, page.height() - 10).contains(bounds);
@@ -1077,11 +1077,14 @@ QMap<QString,int> exportDxfReport(const QString& path, const Draft& sheet, bool 
         writer.owner=paper?paperHandle(index):modelHandle;
         const bool projected = page.modelViews && !layer.isEmpty() && writer.projectedViews(*page.modelViews, layer.front());
         if(projected) ++written;
+        if (page.paper.font != DrawingFont::Default) { ++losses["Drawing font"]; }
         const DraftGeometry geometry(page);
         for (const auto& item : page.items) {
             if (!validItem(item) || item.layer < 0 || item.layer >= layer.size()) {
                 invalid();
             }
+            const auto customText = [](const DraftItem& text) { return text.lettering != NoteLettering{}; };
+            if (customText(item) || std::ranges::any_of(item.fragment, customText)) { ++losses["Text formatting"]; }
             const auto exported = item.kind == DraftKind::Hatch || isDimension(item.kind) ? geometry.resolve(item) : item;
             if (exported.lostReference || !writer.write(exported, layer[item.layer], blockNames.value(&item))) ++losses[draftKindName(item.kind)];
             else {

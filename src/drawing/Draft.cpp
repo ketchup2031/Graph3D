@@ -22,17 +22,20 @@
 namespace graph3d::drawing {
 
 static void paintDraftTable(QPainter& p, QPointF origin, const DraftTable& table, QColor color,
-                            double labelFraction = 0);
+                            DrawingFont font, double labelFraction = 0);
 
 namespace {
 
 constexpr double epsilon = 0.001;
 constexpr double coordinateLimit = 10000;
 
-QFont lettering(int size)
+QFont noteFont(const DraftItem& item, DrawingFont sheetFont)
 {
-    QFont font(QStringLiteral("Sans Serif"));
-    font.setPixelSize(size);
+    const auto& style = item.lettering;
+    const auto type = style.font == DrawingFont::Default ? sheetFont : style.font;
+    auto font = drawingLettering(type, style.size);
+    font.setBold(style.bold);
+    if (style.italic) { font.setItalic(true); }
     return font;
 }
 
@@ -43,7 +46,7 @@ double sweepOf(const DraftItem& item)
     return std::remainder(std::atan2(b.y(), b.x()) - std::atan2(a.y(), a.x()), 2 * std::numbers::pi);
 }
 
-QPainterPath itemPath(const DraftItem& item)
+QPainterPath itemPath(const DraftItem& item, DrawingFont font = DrawingFont::Default)
 {
     QPainterPath path;
     const auto segment = [&](QPointF a, QPointF b) {
@@ -70,7 +73,7 @@ QPainterPath itemPath(const DraftItem& item)
     case DraftKind::ConstructionLine:
         return draftCurvePath(item);
     case DraftKind::Text:
-        path.addText(item.a, lettering(4), item.text);
+        path.addText(item.a, noteFont(item, font), item.text);
         break;
     case DraftKind::Horizontal:
     case DraftKind::Vertical: {
@@ -176,7 +179,7 @@ struct AnnotationShape {
     QRectF box;
 };
 
-AnnotationShape annotationShape(const DraftItem& item)
+AnnotationShape annotationShape(const DraftItem& item, DrawingFont family)
 {
     AnnotationShape shape;
     auto& lines = shape.lines;
@@ -185,7 +188,7 @@ AnnotationShape annotationShape(const DraftItem& item)
         lines.moveTo(a);
         lines.lineTo(b);
     };
-    const auto font = lettering(3.5);
+    const auto font = drawingLettering(family, 3);
     const QFontMetricsF metrics(font);
     const auto at = item.label;
     const auto delta = at - item.a;
@@ -249,12 +252,8 @@ QString numberedRequirements(const Draft& draft)
 
 QRectF requirementsArea(const Draft& draft, const QRectF& frame, int sheet)
 {
-    const auto& custom = draft.paper.titleBlock;
-    const double width = custom ? custom->width : draft.paper.eskd ? 185 : 145;
-    const double height = custom ? custom->rows.size() * custom->rowHeight + 1
-                                 : draft.paper.eskd ? (sheet == 1 ? 56 : 16) : 25;
-    const double bottom = frame.bottom() - height;
-    return QRectF(frame.right() - width, frame.top() + 2, width - 2, bottom - frame.top() - 2);
+    const auto block = draftTitleBlockBounds(draft, sheet);
+    return QRectF(block.left(), frame.top() + 2, block.width() - 2, block.top() - frame.top() - 3);
 }
 
 void paintRequirements(QPainter& p, const Draft& draft, const QRectF& frame, int sheet)
@@ -267,7 +266,7 @@ void paintRequirements(QPainter& p, const Draft& draft, const QRectF& frame, int
     p.save();
     p.setClipRect(area, Qt::IntersectClip);
     p.setPen(Qt::black);
-    p.setFont(lettering(3.5));
+    p.setFont(drawingLettering(draft.paper.font, 3));
     p.drawText(area, Qt::AlignBottom | Qt::AlignLeft | Qt::TextWrapAnywhere, requirements);
     p.restore();
 }
@@ -288,11 +287,11 @@ void paintEskdBlock(QPainter& p, const Draft& draft, const QRectF& frame, int sh
         p.drawLine(QPointF(x, top), QPointF(x, bottom));
     };
     const auto cell = [&](QRectF area, const QString& value, int size = 3, int align = Qt::AlignCenter) {
-        p.setFont(lettering(size));
+        p.setFont(drawingLettering(draft.paper.font, size));
         p.drawText(area.adjusted(.6, 0, -.6, 0), align | Qt::AlignVCenter | Qt::TextSingleLine,
             QFontMetricsF(p.font()).elidedText(value.simplified(), Qt::ElideRight, area.width() - 1.2));
     };
-    const auto format = draft.a3 ? QStringLiteral("A3") : QStringLiteral("A4");
+    const auto format = draftFormatName(draft.format);
     if (first) {
         vertical(75, 0, 55);
         horizontal(15, 75, 185);
@@ -372,23 +371,21 @@ void paintEskdBlock(QPainter& p, const Draft& draft, const QRectF& frame, int sh
 
 void titleBlock(QPainter& p, const Draft& draft, const QRectF& frame, int sheet, int total)
 {
+    const auto block = draftTitleBlockBounds(draft, sheet);
     if (const auto& custom = draft.paper.titleBlock) {
         DraftTable table{2, custom->width, custom->rowHeight, {}};
         for (const auto& row : custom->rows) {
             table.cells << row.label
                 << (row.field == TitleField::Text ? row.text : draftTitleField(draft, row.field, sheet, total));
         }
-        const auto height = custom->rows.size() * custom->rowHeight;
-        const QRectF bounds(frame.right() - custom->width, frame.bottom() - height, custom->width, height);
-        p.fillRect(bounds, Qt::white);
-        paintDraftTable(p, bounds.topLeft(), table, Qt::black, .34);
+        p.fillRect(block, Qt::white);
+        paintDraftTable(p, block.topLeft(), table, Qt::black, draft.paper.font, .34);
         return;
     }
     if (draft.paper.eskd) {
         paintEskdBlock(p, draft, frame, sheet, total);
         return;
     }
-    const QRectF block(frame.right() - 145, frame.bottom() - 24, 145, 24);
     const double x = block.left();
     const double y = block.top();
     p.fillRect(block, Qt::white);
@@ -397,7 +394,7 @@ void titleBlock(QPainter& p, const Draft& draft, const QRectF& frame, int sheet,
     p.drawLine(QPointF(x, y + 9), QPointF(block.right(), y + 9));
     p.drawLine(QPointF(x, y + 17), QPointF(block.right(), y + 17));
     p.drawLine(QPointF(x + 106, y + 9), QPointF(x + 106, block.bottom()));
-    p.setFont(lettering(4));
+    p.setFont(drawingLettering(draft.paper.font, 4));
     const auto cell = [&](QRectF area, const QString& value) {
         const auto text = QFontMetricsF(p.font()).elidedText(value, Qt::ElideRight, area.width());
         p.drawText(area, Qt::AlignLeft | Qt::AlignVCenter, text);
@@ -410,7 +407,7 @@ void titleBlock(QPainter& p, const Draft& draft, const QRectF& frame, int sheet,
         : mass + QCoreApplication::translate("DraftSheet", " kg"));
     cell({x + 2, y + 17, 102, 7}, draft.author);
     cell({x + 108, y + 17, 35, 7}, QStringLiteral("%1   %2/%3")
-        .arg(draft.a3 ? QStringLiteral("A3") : QStringLiteral("A4")).arg(sheet).arg(total));
+        .arg(draftFormatName(draft.format)).arg(sheet).arg(total));
 }
 
 }  // namespace
@@ -683,13 +680,67 @@ DraftItem DraftGeometry::resolve(const DraftItem& item) const
     return copy;
 }
 
+QString draftFormatName(DraftFormat format)
+{
+    switch (format) {
+    case DraftFormat::A4: return QStringLiteral("A4");
+    case DraftFormat::A3: return QStringLiteral("A3");
+    case DraftFormat::A2: return QStringLiteral("A2");
+    case DraftFormat::A1: return QStringLiteral("A1");
+    case DraftFormat::A0: return QStringLiteral("A0");
+    }
+    throw std::invalid_argument("Invalid drawing sheet format.");
+}
+
+std::optional<DraftFormat> parseDraftFormat(const QString& name)
+{
+    for (const auto format : {DraftFormat::A4, DraftFormat::A3, DraftFormat::A2, DraftFormat::A1, DraftFormat::A0}) {
+        if (name == draftFormatName(format)) { return format; }
+    }
+    return {};
+}
+
+static QPageSize::PageSizeId pageSizeId(DraftFormat format)
+{
+    switch (format) {
+    case DraftFormat::A4: return QPageSize::A4;
+    case DraftFormat::A3: return QPageSize::A3;
+    case DraftFormat::A2: return QPageSize::A2;
+    case DraftFormat::A1: return QPageSize::A1;
+    case DraftFormat::A0: return QPageSize::A0;
+    }
+    throw std::invalid_argument("Invalid drawing sheet format.");
+}
+
+Draft newEskdDrawing()
+{
+    Draft draft;
+    draft.paper.portrait = true;
+    draft.paper.eskd = true;
+    draft.paper.font = newDrawingFont;
+    return draft;
+}
+
 QSizeF draftSize(const Draft& draft)
 {
-    auto size = draft.a3 ? QSizeF(420, 297) : QSizeF(297, 210);
-    if (draft.paper.portrait) {
-        size.transpose();
-    }
+    auto size = QPageSize(pageSizeId(draft.format)).size(QPageSize::Millimeter);
+    if (!draft.paper.portrait) { size.transpose(); }
     return size;
+}
+
+QRectF draftFrame(const Draft& draft)
+{
+    return QRectF(QPointF{}, draftSize(draft)).marginsRemoved(QMarginsF(20, 5, 5, 5));
+}
+
+QRectF draftTitleBlockBounds(const Draft& draft, int sheet)
+{
+    const auto frame = draftFrame(draft);
+    const auto& custom = draft.paper.titleBlock;
+    const double width = custom ? custom->width : draft.paper.eskd ? 185 : 145;
+    const double height = custom ? custom->rows.size() * custom->rowHeight
+                                 : draft.paper.eskd ? (sheet == 1 ? 55 : 15) : 24;
+    return {frame.right() - width, frame.bottom() - height, width, height};
 }
 
 bool isAnnotation(DraftKind kind)
@@ -719,6 +770,12 @@ bool validItem(const DraftItem& item)
         return false;
     }
     const auto& note = item.dimensionNote;
+    const auto& style = item.lettering;
+    if ((item.kind != DraftKind::Text && style != NoteLettering{})
+        || style.font < DrawingFont::Default || style.font > DrawingFont::Technical
+        || style.size < 2 || style.size > 20) {
+        return false;
+    }
     if ((!isDimension(item.kind) && note != DimensionNote{})
         || note.fit.size() > 24 || note.upper.size() > 16 || note.lower.size() > 16
         || (item.kind != DraftKind::Hatch && !item.hatchBoundaries.empty())
@@ -792,12 +849,12 @@ bool validItem(const DraftItem& item)
     return false;
 }
 
-QRectF draftItemBounds(const DraftItem& item)
+QRectF draftItemBounds(const DraftItem& item, DrawingFont font)
 {
     if (item.kind == DraftKind::Fragment) {
         QRectF bounds;
         for (const auto& child : item.fragment) {
-            bounds |= draftItemBounds(child);
+            bounds |= draftItemBounds(child, font);
         }
         return bounds.translated(item.a);
     }
@@ -806,10 +863,10 @@ QRectF draftItemBounds(const DraftItem& item)
         return {item.a, QSizeF(table.width, table.rowHeight * (table.cells.size() / table.columns))};
     }
     if (isAnnotation(item.kind)) {
-        const auto shape = annotationShape(item);
+        const auto shape = annotationShape(item, font);
         return shape.box | shape.lines.boundingRect();
     }
-    return itemPath(item).boundingRect();
+    return itemPath(item, font).boundingRect();
 }
 
 DraftItem translateDraftItem(DraftItem item, QPointF delta)
@@ -840,11 +897,11 @@ DraftItem translateDraftItem(DraftItem item, QPointF delta)
 }
 
 static void paintDraftTable(QPainter& p, QPointF origin, const DraftTable& table, QColor color,
-                            double labelFraction)
+                            DrawingFont font, double labelFraction)
 {
     p.save();
     p.setPen(QPen(color, .25));
-    p.setFont(lettering(3));
+    p.setFont(drawingLettering(font, 3));
     const auto rows = table.cells.size() / table.columns;
     const auto columnWidth = [&](int column) {
         if (labelFraction > 0) {
@@ -867,7 +924,7 @@ static void paintDraftTable(QPainter& p, QPointF origin, const DraftTable& table
     p.restore();
 }
 
-void paintDraftItem(QPainter& p, const DraftItem& item, bool selected)
+void paintDraftItem(QPainter& p, const DraftItem& item, bool selected, DrawingFont font)
 {
     const QColor color = item.lostReference ? QColor("#a62020") : selected ? QColor("#1a72b8")
         : item.kind == DraftKind::ConstructionLine ? QColor("#788fa5") : QColor("#151b22");
@@ -875,13 +932,13 @@ void paintDraftItem(QPainter& p, const DraftItem& item, bool selected)
         p.save();
         p.translate(item.a);
         for (const auto& child : item.fragment) {
-            paintDraftItem(p, child, selected);
+            paintDraftItem(p, child, selected, font);
         }
         p.restore();
         return;
     }
     if (item.kind == DraftKind::Table && item.table) {
-        paintDraftTable(p, item.a, *item.table, color);
+        paintDraftTable(p, item.a, *item.table, color, font);
         return;
     }
     const bool dimension = isDimension(item.kind);
@@ -892,7 +949,7 @@ void paintDraftItem(QPainter& p, const DraftItem& item, bool selected)
         pen.setDashPattern({15, 4, 3, 4});
     }
     if (isAnnotation(item.kind)) {
-        const auto annotation = annotationShape(item);
+        const auto annotation = annotationShape(item, font);
         p.setPen(QPen(color, .22, Qt::SolidLine, Qt::RoundCap));
         p.setBrush(Qt::NoBrush);
         p.drawPath(annotation.lines);
@@ -900,7 +957,7 @@ void paintDraftItem(QPainter& p, const DraftItem& item, bool selected)
         return;
     }
     if (item.kind == DraftKind::Text) {
-        p.fillPath(itemPath(item), color);
+        p.fillPath(itemPath(item, font), color);
         return;
     }
     p.setPen(pen);
@@ -908,7 +965,7 @@ void paintDraftItem(QPainter& p, const DraftItem& item, bool selected)
     const auto path = itemPath(item);
     if (item.kind == DraftKind::Hatch) {
         if (item.lostReference) {
-            p.setFont(lettering(3));
+            p.setFont(drawingLettering(font, 3));
             p.drawText(item.a, QCoreApplication::translate("DraftSheet", "Lost hatch boundary"));
             return;
         }
@@ -928,7 +985,7 @@ void paintDraftItem(QPainter& p, const DraftItem& item, bool selected)
     }
     p.drawPath(path);
     if (dimension) {
-        p.setFont(lettering(3));
+        p.setFont(drawingLettering(font, 3));
         const auto anchor = dimensionText(item);
         const auto& note = item.dimensionNote;
         const bool deviations = !item.lostReference && (!note.upper.isEmpty() || !note.lower.isEmpty())
@@ -941,14 +998,14 @@ void paintDraftItem(QPainter& p, const DraftItem& item, bool selected)
         if (deviations) {
             auto upper = note.upper.isEmpty() ? QStringLiteral("0") : note.upper;
             auto lower = note.lower.isEmpty() ? QStringLiteral("0") : note.lower;
-            const QFontMetricsF small(lettering(2));
+            const QFontMetricsF small(drawingLettering(font, 2));
             const auto baseWidth = metrics.horizontalAdvance(text);
             const auto offset = baseWidth + .6;
             const auto total = offset + std::max(small.horizontalAdvance(upper), small.horizontalAdvance(lower));
             const auto baseline = anchor - QPointF(item.kind == DraftKind::Vertical ? 0 : total / 2, 0);
             p.fillRect(QRectF(baseline.x() - .4, baseline.y() - 3, total + .8, 4), Qt::white);
             p.drawText(baseline, text);
-            p.setFont(lettering(2));
+            p.setFont(drawingLettering(font, 2));
             p.drawText(baseline + QPointF(offset, -1.25), upper);
             p.drawText(baseline + QPointF(offset, .85), lower);
             return;
@@ -959,20 +1016,20 @@ void paintDraftItem(QPainter& p, const DraftItem& item, bool selected)
     }
 }
 
-bool draftHit(const DraftItem& item, QPointF point, double tolerance)
+bool draftHit(const DraftItem& item, QPointF point, double tolerance, DrawingFont font)
 {
     if (isAnnotation(item.kind)) {
-        const auto annotation = annotationShape(item);
+        const auto annotation = annotationShape(item, font);
         QPainterPathStroker stroke;
         stroke.setWidth(tolerance * 2);
         return annotation.box.contains(point) || stroke.createStroke(annotation.lines).contains(point);
     }
-    const auto path = itemPath(item);
+    const auto path = itemPath(item, font);
     if (item.kind == DraftKind::Text) {
         return path.boundingRect().adjusted(-tolerance, -tolerance, tolerance, tolerance).contains(point);
     }
     if (item.kind == DraftKind::Fragment || item.kind == DraftKind::Table) {
-        return draftItemBounds(item).adjusted(-tolerance, -tolerance, tolerance, tolerance).contains(point);
+        return draftItemBounds(item, font).adjusted(-tolerance, -tolerance, tolerance, tolerance).contains(point);
     }
     if (item.kind == DraftKind::Hatch) {
         return item.lostReference ? QLineF(item.a, point).length() < tolerance * 2 : path.contains(point);
@@ -982,7 +1039,7 @@ bool draftHit(const DraftItem& item, QPointF point, double tolerance)
     return stroke.createStroke(path).contains(point);
 }
 
-static void paintTransferredAnnotations(QPainter& painter, const ModelViews& model)
+static void paintTransferredAnnotations(QPainter& painter, const ModelViews& model, DrawingFont font)
 {
     for (const auto& annotation : model.annotations) {
         if (!model.showBase[annotation.view]) { continue; }
@@ -1019,7 +1076,7 @@ static void paintTransferredAnnotations(QPainter& painter, const ModelViews& mod
             item.text = QStringLiteral("Ra %1").arg(annotation.text);
             break;
         }
-        paintDraftItem(painter, item, false);
+        paintDraftItem(painter, item, false, font);
     }
 }
 
@@ -1028,8 +1085,7 @@ static void paintSheetDraft(QPainter& p, const Draft& draft, bool grid, int sele
 {
     const auto size = draftSize(draft);
     const QRectF paper(QPointF{}, size);
-    const QMarginsF margin(20, 5, 5, 5);
-    const auto frame = paper.marginsRemoved(margin);
+    const auto frame = draftFrame(draft);
     p.save();
     p.setClipRect(paper, Qt::IntersectClip);
     p.fillRect(paper, Qt::white);
@@ -1048,9 +1104,12 @@ static void paintSheetDraft(QPainter& p, const Draft& draft, bool grid, int sele
     p.save();
     p.setClipRect(frame, Qt::IntersectClip);
     if (draft.modelViews) {
+        p.save();
+        if (draft.paper.font != DrawingFont::Default) { p.setFont(drawingLettering(draft.paper.font, 4)); }
         paintModelViews(p, *draft.modelViews, draft.paper.eskd);
-        paintPositionCallouts(p, *draft.modelViews);
-        paintTransferredAnnotations(p, *draft.modelViews);
+        paintPositionCallouts(p, *draft.modelViews, draft.paper.font);
+        paintTransferredAnnotations(p, *draft.modelViews, draft.paper.font);
+        p.restore();
     }
     const DraftGeometry geometry(draft, preview);
     for (const bool hatches : {true, false}) {
@@ -1060,9 +1119,9 @@ static void paintSheetDraft(QPainter& p, const Draft& draft, bool grid, int sele
             if (layerVisible(draft, item.layer) && (item.kind == DraftKind::Hatch) == hatches
                 && (construction || item.kind != DraftKind::ConstructionLine)) {
                 if (isDimension(item.kind) || item.kind == DraftKind::Hatch) {
-                    paintDraftItem(p, geometry.resolve(item), active);
+                    paintDraftItem(p, geometry.resolve(item), active, draft.paper.font);
                 } else {
-                    paintDraftItem(p, item, active);
+                    paintDraftItem(p, item, active, draft.paper.font);
                 }
             }
         }
@@ -1079,14 +1138,121 @@ void paintDraft(QPainter& p, const Draft& draft, bool grid, int selected, const 
     paintSheetDraft(p, draft, grid, selected, preview, sheet, total, true);
 }
 
+std::vector<DraftIssue> checkDraft(const Draft& drawing)
+{
+    std::vector<DraftIssue> issues;
+    const auto count = static_cast<int>(drawing.additionalSheets.size()) + 1;
+    for (int i = 0; i < count; ++i) {
+        const auto& sheet = i == 0 ? drawing : drawing.additionalSheets[i - 1];
+        const auto frame = draftFrame(sheet);
+        const QFontMetricsF requirementsMetrics(drawingLettering(sheet.paper.font, 3));
+        const QFontMetricsF dimensionMetrics(drawingLettering(sheet.paper.font, 3));
+        const auto add = [&](DraftIssueKind kind, int amount = 0) { issues.push_back({i + 1, kind, amount}); };
+        const auto& custom = sheet.paper.titleBlock;
+        const auto block = draftTitleBlockBounds(sheet, i + 1);
+        const auto checkField = [&](TitleField field, DraftIssueKind kind) {
+            if (custom && std::ranges::none_of(custom->rows, [&](const auto& row) { return row.field == field; })) {
+                return;
+            }
+            if (draftTitleField(sheet, field, i + 1, count).trimmed().isEmpty()) { add(kind); }
+        };
+        if (i == 0 || !sheet.paper.eskd || custom) {
+            checkField(TitleField::Title, DraftIssueKind::EmptyTitle);
+            checkField(TitleField::Author, DraftIssueKind::EmptyAuthor);
+        }
+        checkField(TitleField::Designation, DraftIssueKind::EmptyDesignation);
+        const auto requirements = numberedRequirements(sheet);
+        const auto area = requirementsArea(sheet, frame, i + 1);
+        if (!requirements.isEmpty()
+            && requirementsMetrics.boundingRect(area, Qt::TextWrapAnywhere, requirements).height() > area.height()) {
+            add(DraftIssueKind::RequirementsOverflow);
+        }
+        const auto outside = [&](const QRectF& rect) {
+            constexpr double tolerance = 0.02;
+            return rect.left() < frame.left() - tolerance || rect.top() < frame.top() - tolerance
+                || rect.right() > frame.right() + tolerance || rect.bottom() > frame.bottom() + tolerance;
+        };
+        const auto includes = [](const QRectF& a, const QRectF& b) {
+            return a.left() < b.right() && a.right() > b.left() && a.top() < b.bottom() && a.bottom() > b.top();
+        };
+        const DraftGeometry geometry(sheet);
+        int lostDimensions = 0, lostHatches = 0, outsideItems = 0, covered = 0;
+        for (const auto& item : sheet.items) {
+            if (!layerVisible(sheet, item.layer) || item.kind == DraftKind::ConstructionLine) { continue; }
+            const auto resolved = geometry.resolve(item);
+            if (isDimension(item.kind)) {
+                const auto missing = [&](const auto& reference) { return reference && !geometry.point(*reference); };
+                if (resolved.lostReference || missing(item.anchorA) || missing(item.anchorB) || missing(item.anchorC)) {
+                    ++lostDimensions;
+                }
+            } else if (item.kind == DraftKind::Hatch && resolved.lostReference) {
+                ++lostHatches;
+                continue;
+            }
+            // Give horizontal and vertical segments an extent for intersection tests.
+            auto bounds = draftItemBounds(resolved, sheet.paper.font).adjusted(-.001, -.001, .001, .001);
+            if (isDimension(item.kind)) {
+                const auto text = draftDimensionText(resolved);
+                const auto anchor = dimensionTextPoint(resolved) - QPointF(
+                    item.kind == DraftKind::Vertical ? 0 : dimensionMetrics.horizontalAdvance(text) / 2, 0);
+                bounds |= dimensionMetrics.tightBoundingRect(text).translated(anchor);
+            }
+            if (outside(bounds)) { ++outsideItems; }
+            if (includes(block, bounds)) { ++covered; }
+        }
+        if (lostDimensions) { add(DraftIssueKind::LostDimensions, lostDimensions); }
+        if (lostHatches) { add(DraftIssueKind::LostHatches, lostHatches); }
+        if (outsideItems) { add(DraftIssueKind::OutsideFrame, outsideItems); }
+        if (covered) { add(DraftIssueKind::OverTitleBlock, covered); }
+        if (sheet.modelViews && sheet.modelViews->geometry) {
+            const auto& model = *sheet.modelViews;
+            int outsideViews = 0, coveredViews = 0;
+            const auto checkView = [&](QPointF center, double width, double height) {
+                const QRectF bounds(center - QPointF(width / 2, height / 2), QSizeF(width, height));
+                if (outside(bounds)) { ++outsideViews; }
+                if (includes(block, bounds)) { ++coveredViews; }
+            };
+            for (int index = 0; index < 3; ++index) {
+                if (!model.showBase[index]) { continue; }
+                const auto& view = baseModelView(model, index);
+                const auto& place = model.layout[index];
+                checkView(place.center, view.width * place.scale, view.height * place.scale);
+            }
+            for (const auto& view : model.additional) {
+                if (view.kind == DrawingViewKind::Local) {
+                    if (const auto parent = locateModelView(model, view.source)) {
+                        const auto center = parent->placement.center
+                            + QPointF(view.focus.x(), -view.focus.y()) * parent->placement.scale;
+                        const auto diameter = 2.09 * view.radius * parent->placement.scale;
+                        checkView(center, diameter, diameter);
+                    }
+                } else if (view.geometry) {
+                    const auto& shape = view.geometry->view;
+                    const auto detail = view.kind == DrawingViewKind::Detail;
+                    checkView(view.placement.center,
+                              (detail ? 2 * view.radius : shape.width) * view.placement.scale,
+                              (detail ? 2 * view.radius : shape.height) * view.placement.scale);
+                }
+            }
+            if (model.detail) {
+                const auto diameter = 2 * model.detail->radius * model.detail->placement.scale;
+                checkView(model.detail->placement.center, diameter, diameter);
+            }
+            if (outsideViews) { add(DraftIssueKind::OutsideViews, outsideViews); }
+            if (coveredViews) { add(DraftIssueKind::CoveredViews, coveredViews); }
+        }
+    }
+    return issues;
+}
+
 void exportDraftPdf(const QString& path, const Draft& draft)
 {
     const auto pages = static_cast<int>(draft.additionalSheets.size()) + 1;
-    const QFontMetricsF metrics(lettering(3.5));
     for (int i = 0; i < pages; ++i) {
         const auto& sheet = i == 0 ? draft : draft.additionalSheets[i - 1];
-        const auto frame = QRectF(QPointF{}, draftSize(sheet)).marginsRemoved(QMarginsF(20, 5, 5, 5));
+        const auto frame = draftFrame(sheet);
         const auto area = requirementsArea(sheet, frame, i + 1);
+        const QFontMetricsF metrics(drawingLettering(sheet.paper.font, 3));
         if (metrics.boundingRect(area, Qt::TextWrapAnywhere, numberedRequirements(sheet)).height() > area.height()) {
             throw std::runtime_error("Technical requirements do not fit on the drawing sheet.");
         }
@@ -1098,13 +1264,13 @@ void exportDraftPdf(const QString& path, const Draft& draft)
     }
     {
         QPdfWriter writer(&file);
-        const auto setPage = [&](bool a3, bool portrait) {
-            if (!writer.setPageLayout(QPageLayout(QPageSize(a3 ? QPageSize::A3 : QPageSize::A4),
+        const auto setPage = [&](DraftFormat format, bool portrait) {
+            if (!writer.setPageLayout(QPageLayout(QPageSize(pageSizeId(format)),
                 portrait ? QPageLayout::Portrait : QPageLayout::Landscape, {}))) {
                 throw std::runtime_error("Could not set the drawing PDF page layout.");
             }
         };
-        setPage(draft.a3, draft.paper.portrait);
+        setPage(draft.format, draft.paper.portrait);
         writer.setResolution(300);
         writer.setCreator(QStringLiteral("Graph3D"));
         writer.setTitle(draft.title);
@@ -1115,7 +1281,7 @@ void exportDraftPdf(const QString& path, const Draft& draft)
         for (int i = 0; i < pages; ++i) {
             const Draft& sheet = i == 0 ? draft : draft.additionalSheets[i - 1];
             if (i != 0) {
-                setPage(sheet.a3, sheet.paper.portrait);
+                setPage(sheet.format, sheet.paper.portrait);
                 if (!writer.newPage()) {
                     throw std::runtime_error("Could not add a drawing PDF page.");
                 }
@@ -1134,7 +1300,7 @@ void exportDraftPdf(const QString& path, const Draft& draft)
             const auto& assembly = *sheet.modelViews->assembly;
             const auto specification = paginateSpecification(assembly);
             for (std::size_t page = 0; page < specification.size(); ++page) {
-                setPage(false, true);
+                setPage(DraftFormat::A4, true);
                 if (!writer.newPage()) {
                     throw std::runtime_error("Could not add a drawing PDF page.");
                 }

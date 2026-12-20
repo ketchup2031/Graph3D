@@ -6,6 +6,7 @@ param(
     [string]$FFmpegDirectory = 'build/installers/ffmpeg-src/ffmpeg-9.0.2',
     [string]$TIFFDirectory = 'build/installers/tiff-src',
     [string]$MsysRoot = 'C:/msys64',
+    [string]$OutputDirectory = 'build/installers',
     [string]$InnoCompiler = "$env:LOCALAPPDATA/Programs/Inno Setup 6/ISCC.exe"
 )
 
@@ -21,21 +22,29 @@ $build = if ([IO.Path]::IsPathRooted($BuildDirectory)) { $BuildDirectory } else 
 $ffmpeg = if ([IO.Path]::IsPathRooted($FFmpegDirectory)) { $FFmpegDirectory } else { Join-Path $repo $FFmpegDirectory }
 $tiff = if ([IO.Path]::IsPathRooted($TIFFDirectory)) { $TIFFDirectory } else { Join-Path $repo $TIFFDirectory }
 $exe = Get-Item -LiteralPath (Join-Path $build 'Graph3D.exe')
+$mcpExe = Get-Item -LiteralPath (Join-Path $build 'graph3d-mcp.exe')
 $cache = Get-Content -LiteralPath (Join-Path $build 'CMakeCache.txt')
 if ($cache -notcontains 'CMAKE_BUILD_TYPE:STRING=Release') {
     throw 'Configure the installer build with CMAKE_BUILD_TYPE=Release.'
 }
 
 # Use a fresh staging tree so DLLs removed from a build never linger in the installer.
-$output = (New-Item -ItemType Directory -Force (Join-Path $repo 'build/installers')).FullName
+$outputPath = if ([IO.Path]::IsPathRooted($OutputDirectory)) { $OutputDirectory } else { Join-Path $repo $OutputDirectory }
+$output = (New-Item -ItemType Directory -Force $outputPath).FullName
 $stage = (New-Item -ItemType Directory (Join-Path $output ('payload-' + [guid]::NewGuid().ToString('N')))).FullName
 $absoluteOutput = [IO.Path]::GetFullPath($output).TrimEnd('\', '/')
 try {
     $installedExe = Join-Path $stage 'Graph3D.exe'
     Copy-Item -LiteralPath $exe.FullName -Destination $installedExe
+    $installedMcp = Join-Path $stage $mcpExe.Name
+    Copy-Item -LiteralPath $mcpExe.FullName -Destination $installedMcp
     $null = New-Item -ItemType Directory (Join-Path $stage 'licenses')
     Copy-Item -LiteralPath (Join-Path $repo 'THIRD_PARTY_NOTICES.md') -Destination $stage
+    foreach ($license in @('DejaVu-LICENSE.txt', 'Graph3DTechnical-OFL.txt')) {
+        Copy-Item -LiteralPath (Join-Path $repo "resources/fonts/$license") -Destination (Join-Path $stage 'licenses')
+    }
     Copy-Item -LiteralPath (Join-Path $repo 'examples') -Destination $stage -Recurse
+    Copy-Item -LiteralPath (Join-Path $repo 'docs/mcp.md') -Destination $stage
 
     $queue = [Collections.Generic.Queue[string]]::new()
     $bundled = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -43,10 +52,11 @@ try {
     $ffmpegFiles = [Collections.Generic.List[string]]::new()
     $includesTiff = $false
     $queue.Enqueue($installedExe)
-    foreach ($plugin in @('platforms/qwindows.dll', 'styles/qmodernwindowsstyle.dll')) {
+    $queue.Enqueue($installedMcp)
+    foreach ($plugin in @('platforms/qwindows.dll', 'platforms/qoffscreen.dll', 'styles/qmodernwindowsstyle.dll')) {
         $relative = "share/qt6/plugins/$plugin"
         $original = Join-Path $ucrt $relative
-        if (!(Test-Path -LiteralPath $original) -and $plugin -ne 'platforms/qwindows.dll') { continue }
+        if (!(Test-Path -LiteralPath $original) -and $plugin -eq 'styles/qmodernwindowsstyle.dll') { continue }
         $destination = Join-Path $stage $plugin
         $null = New-Item -ItemType Directory -Force (Split-Path $destination -Parent)
         Copy-Item -LiteralPath $original -Destination $destination

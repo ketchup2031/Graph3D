@@ -11,13 +11,17 @@
 #include "io/ProjectIO.h"
 #include "io/SpecificationIO.h"
 
-#include <QActionGroup>
 #include <QCloseEvent>
 #include <QDir>
+#include <QDialogButtonBox>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QLabel>
+#include <QListWidget>
 #include <QLockFile>
+#include <QLocale>
+#include <QDateTime>
 #include <QMessageBox>
 #include <QMenuBar>
 #include <QPushButton>
@@ -28,6 +32,7 @@
 #include <QTabBar>
 #include <QTabWidget>
 #include <QUuid>
+#include <QVBoxLayout>
 
 #include <limits>
 
@@ -105,6 +110,9 @@ DocumentWindow::DocumentWindow(QWidget* parent, const QString& recoveryRoot)
     connect(home_, &StartPage::newDrawingRequested, this, &DocumentWindow::newDrawing);
     connect(home_, &StartPage::openRequested, this, &DocumentWindow::browse);
     connect(home_, &StartPage::recentRequested, this, [this](const QString& path) { openDocument(path); });
+    connect(home_, &StartPage::recentRelinkRequested, this, [this](const QString& previous, const QString& replacement) {
+        if (openDocument(replacement) && !samePath(previous, replacement)) { home_->forgetProject(previous); }
+    });
     connect(home_, &StartPage::exampleRequested, this, [this](const QString& path) { openDocument(path, true); });
     connect(home_, &StartPage::controlsRequested, this, [this] {
         QMessageBox::information(this, tr("Mouse controls"),
@@ -138,26 +146,8 @@ DocumentWindow::DocumentWindow(QWidget* parent, const QString& recoveryRoot)
         applyTheme(dark);
         setDarkTheme(dark);
     });
-    auto* languages = settings->addMenu(tr("Language"));
-    auto* group = new QActionGroup(languages);
-    for (const bool russian : {false, true}) {
-        auto* choice = languages->addAction(russian ? QStringLiteral("Русский") : QStringLiteral("English"));
-        group->addAction(choice);
-        choice->setCheckable(true);
-        choice->setChecked(russian == russianLanguagePreferred());
-        connect(choice, &QAction::triggered, this, [this, russian] {
-            if (russian != russianLanguagePreferred()) {
-                setRussianLanguagePreferred(russian);
-                if (russian != russianInterface()) {
-                    QMessageBox::information(this, tr("Language settings"), tr("Restart Graph3D to apply the language change."));
-                }
-            }
-        });
-    }
+    addLanguageChoices(*settings->addMenu(tr("Language")), *this);
     connect(file, &QMenu::aboutToShow, file, [this, recover] { recover->setEnabled(!pendingRecovery().isEmpty()); });
-    connect(languages, &QMenu::aboutToShow, languages, [group] {
-        group->actions().at(russianLanguagePreferred() ? 1 : 0)->setChecked(true);
-    });
 
     autosaveTimer_.setSingleShot(true);
     autosaveTimer_.setInterval(1000);
@@ -210,7 +200,7 @@ void DocumentWindow::browse()
 {
     const auto path = QFileDialog::getOpenFileName(this, tr("Open document"), pathOf(tabs_->currentWidget()),
         tr("Supported files (*.graph3d *.g3draw *.g3spec *.dxf *.dwg);;3D projects (*.graph3d);;2D drawings (*.g3draw);;Specifications (*.g3spec);;CAD drawings (*.dxf *.dwg)"),
-        nullptr, (darkThemeEnabled() || russianInterface()) ? QFileDialog::DontUseNativeDialog : QFileDialog::Options{});
+        nullptr, (darkThemeEnabled() || translatedInterface()) ? QFileDialog::DontUseNativeDialog : QFileDialog::Options{});
     if (!path.isEmpty()) {
         openDocument(path);
     }
@@ -271,6 +261,14 @@ bool DocumentWindow::openDocument(const QString& path, bool example)
             tabs_->setCurrentWidget(existing);
             return true;
         }
+    }
+    if (!path.startsWith(QLatin1String(":/")) && !QFileInfo(path).isFile()) {
+        auto message = QMessageBox(QMessageBox::Warning, tr("Open document"),
+            tr("The file is missing or unavailable:\n%1").arg(QDir::toNativeSeparators(path)),
+            QMessageBox::Ok, this);
+        message.setTextFormat(Qt::PlainText);
+        message.exec();
+        return false;
     }
     const auto previous = tabs_->currentWidget();
     const bool dxf = hasExtension(path, QStringLiteral(".dxf")) || hasExtension(path, QStringLiteral(".dwg"));
@@ -469,9 +467,14 @@ bool DocumentWindow::writeSnapshot(QWidget* document)
         } else {
             io::saveProject(path, qobject_cast<MainWindow*>(document)->document_);
         }
-        const auto label = tabs_->tabToolTip(tabs_->indexOf(document));
-        io::writeFile(path + QStringLiteral(".title"), label.toUtf8());
-        documents_[document].pending = false;
+        auto& tab = documents_[document];
+        const auto documentPath = pathOf(document);
+        const auto label = !documentPath.isEmpty() ? documentPath
+            : !tab.snapshotSource.isEmpty() ? tab.snapshotSource : tabs_->tabToolTip(tabs_->indexOf(document));
+        // A metadata failure must not invalidate an already committed snapshot.
+        try { io::writeFile(path + QStringLiteral(".title"), label.toUtf8()); }
+        catch (const std::exception&) {}
+        tab.pending = false;
         return true;
     } catch (const std::exception& error) {
         statusBar()->showMessage(tr("Autosave failed: %1").arg(localizedDiagnostic(error.what())), 10000);
@@ -555,8 +558,13 @@ bool DocumentWindow::restoreSnapshot(const QString& path)
         window->savedRevision_ = std::numeric_limits<std::uint64_t>::max();
         window->updateFileState();
     }
+    documents_[document].snapshotSource = label;
     // Keep the previous copy until this session has saved a replacement.
-    return writeSnapshot(document);
+    if (!writeSnapshot(document)) {
+        removeDocument(document);
+        io::fileError(tr("Could not preserve the restored document in this session. Its recovery copy was kept."));
+    }
+    return true;
 }
 
 void DocumentWindow::offerRecovery()
@@ -565,25 +573,64 @@ void DocumentWindow::offerRecovery()
     if (files.isEmpty()) {
         return;
     }
-    QMessageBox prompt(QMessageBox::Question, tr("Recover documents"), tr("Documents from a previous session are available."),
-                       QMessageBox::NoButton, this);
-    QStringList labels;
+    QDialog prompt(this);
+    prompt.setObjectName(QStringLiteral("recoveryDialog"));
+    prompt.setWindowTitle(tr("Recover documents"));
+    prompt.resize(640, 350);
+    auto* layout = new QVBoxLayout(&prompt);
+    auto* explanation = new QLabel(tr("Choose the documents to recover. Restored tabs are saved as separate files."), &prompt);
+    explanation->setWordWrap(true);
+    layout->addWidget(explanation);
+    auto* list = new QListWidget(&prompt);
+    list->setObjectName(QStringLiteral("recoveryCopies"));
+    list->setTextElideMode(Qt::ElideMiddle);
+    layout->addWidget(list);
     for (const auto& path : files) {
+        const QFileInfo snapshot(path);
         const auto label = snapshotLabel(path);
-        labels.append(label.isEmpty() ? QFileInfo(path).fileName() : label);
+        auto* item = new QListWidgetItem(tr("%1 — %2 (%3)")
+            .arg(label.isEmpty() ? tr("Recovered document") : QFileInfo(label).fileName(),
+                 QLocale().toString(snapshot.lastModified(), QLocale::ShortFormat), snapshot.suffix()), list);
+        item->setCheckState(Qt::Checked);
+        item->setData(Qt::UserRole, path);
+        item->setToolTip(label);
     }
-    prompt.setDetailedText(labels.join(u'\n'));
-    auto* restore = prompt.addButton(tr("Restore"), QMessageBox::AcceptRole);
-    auto* discard = prompt.addButton(tr("Discard recovery copies"), QMessageBox::DestructiveRole);
-    auto* later = prompt.addButton(tr("Keep for later"), QMessageBox::RejectRole);
-    prompt.setDefaultButton(restore);
-    prompt.setEscapeButton(later);
-    prompt.exec();
-    if (prompt.clickedButton() != restore && prompt.clickedButton() != discard) {
-        return;
-    }
+    auto* buttons = new QDialogButtonBox(&prompt);
+    auto* restore = buttons->addButton(tr("Restore"), QDialogButtonBox::AcceptRole);
+    restore->setObjectName(QStringLiteral("restoreRecoveryCopies"));
+    restore->setDefault(true);
+    auto* discard = buttons->addButton(tr("Discard selected copies…"), QDialogButtonBox::DestructiveRole);
+    auto* later = buttons->addButton(tr("Keep for later"), QDialogButtonBox::RejectRole);
+    layout->addWidget(buttons);
+    const auto selected = [list] {
+        QStringList paths;
+        for (int i = 0; i < list->count(); ++i) {
+            if (const auto* item = list->item(i); item->checkState() == Qt::Checked) {
+                paths << item->data(Qt::UserRole).toString();
+            }
+        }
+        return paths;
+    };
+    connect(list, &QListWidget::itemChanged, &prompt, [=] {
+        const bool enabled = !selected().isEmpty();
+        restore->setEnabled(enabled);
+        discard->setEnabled(enabled);
+    });
+    bool discardSelection = false;
+    connect(restore, &QPushButton::clicked, &prompt, &QDialog::accept);
+    connect(later, &QPushButton::clicked, &prompt, &QDialog::reject);
+    connect(discard, &QPushButton::clicked, &prompt, [&] {
+        if (QMessageBox::question(&prompt, tr("Recover documents"),
+            tr("Permanently delete the selected recovery copies?"),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes) {
+            discardSelection = true;
+            prompt.accept();
+        }
+    });
+    if (prompt.exec() != QDialog::Accepted) { return; }
 
-    for (const auto& path : files) {
+    QStringList failures;
+    for (const auto& path : selected()) {
         const auto folder = QFileInfo(path).absoluteDir();
         bool empty = false;
         {
@@ -593,17 +640,28 @@ void DocumentWindow::offerRecovery()
                 continue;
             }
             try {
-                if (prompt.clickedButton() == discard || restoreSnapshot(path)) {
+                if (discardSelection || restoreSnapshot(path)) {
                     removeSnapshot(path);
+                    if (QFileInfo::exists(path)) { io::fileError(tr("The recovery copy could not be removed.")); }
+                } else {
+                    failures << tr("%1: the recovery copy was kept.").arg(QFileInfo(path).fileName());
                 }
             } catch (const std::exception& error) {
-                QMessageBox::warning(this, tr("Recover documents"), localizedDiagnostic(error.what()));
+                const auto label = snapshotLabel(path);
+                failures << tr("%1: %2").arg(label.isEmpty() ? QFileInfo(path).fileName() : label,
+                                            localizedDiagnostic(error.what()));
             }
             empty = folder.entryList(QDir::Files | QDir::AllDirs | QDir::NoDotAndDotDot).size() == 1;
         }
         if (empty) {
             QDir().rmdir(folder.absolutePath());
         }
+    }
+    if (!failures.isEmpty()) {
+        QMessageBox report(QMessageBox::Warning, tr("Recover documents"), tr("Some recovery copies could not be processed."),
+                           QMessageBox::Ok, this);
+        report.setDetailedText(failures.join(u'\n'));
+        report.exec();
     }
 }
 

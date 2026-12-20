@@ -908,6 +908,59 @@ bool Document::editHole(ObjectId id, geometry::HoleSize size)
     return true;
 }
 
+bool Document::reattachPlanarSupport(ObjectId id, geometry::FaceReference face)
+{
+    objectAt(objects_, id);
+    auto next = objects_;
+    auto& parameters = next[id - 1].parameters;
+    if (auto* hole = std::get_if<Hole>(&parameters)) {
+        if (hole->face == face) { return false; }
+        geometry::resolveExactPlanarFace(objectAt(objects_, hole->body).shape, face);
+        hole->face = face;
+    } else if (auto* sketch = std::get_if<geometry::Sketch>(&parameters); sketch && sketch->support) {
+        if (sketch->support->face == face) { return false; }
+        geometry::resolveExactPlanarFace(objectAt(objects_, sketch->support->body).shape, face);
+        sketch->support->face = face;
+    } else {
+        throw std::invalid_argument("Select a hole or a sketch with a planar support.");
+    }
+    rebuild(next, id - 1);
+    if (next[id - 1].status != Status::Ready) { throw std::invalid_argument(next[id - 1].error); }
+    commit(std::move(next));
+    return true;
+}
+
+bool Document::reattachTreatmentEdges(ObjectId id, std::vector<geometry::EdgeReference> edges)
+{
+    const auto* prior = std::get_if<EdgeTreatment>(&objectAt(objects_, id).parameters);
+    if (!prior || edges.empty() || edges.size() > 64) {
+        throw std::invalid_argument("Select 1 to 64 replacement edges for a chamfer or fillet.");
+    }
+    auto next = objects_;
+    auto& treatment = std::get<EdgeTreatment>(next[id - 1].parameters);
+    treatment.edge = edges.front();
+    treatment.additionalEdges.assign(edges.begin() + 1, edges.end());
+    if (treatment == *prior) { return false; }
+    rebuild(next, id - 1);
+    if (next[id - 1].status != Status::Ready) { throw std::invalid_argument(next[id - 1].error); }
+    commit(std::move(next));
+    return true;
+}
+
+const Object* Document::firstFailedOperation() const
+{
+    const auto found = std::ranges::find_if(objects_, [](const Object& object) { return object.status == Status::Failed; });
+    return found == objects_.end() ? nullptr : &*found;
+}
+
+void Document::rebuildAll()
+{
+    if (objects_.empty()) { return; }
+    auto next = objects_;
+    rebuild(next, 0, true);
+    commit(std::move(next));
+}
+
 bool Document::editEdgeTreatment(ObjectId id, double size)
 {
     const auto* operation = std::get_if<EdgeTreatment>(&objectAt(objects_, id).parameters);
@@ -985,10 +1038,10 @@ bool Document::editAssembly(ObjectId id, Assembly assembly)
 void Document::rebuild(State& state, std::size_t first, bool all)
     const
 {
-    rebuildConfigured(state, first, all, configuration_);
+    rebuildConfigured(state, first, all, configuration_, &objects_);
 }
 
-void Document::rebuildConfigured(State& state, std::size_t first, bool all, const Configuration& config)
+void Document::rebuildConfigured(State& state, std::size_t first, bool all, const Configuration& config, const State* previous)
 {
     if (state.empty()) {
         return;
@@ -1022,11 +1075,42 @@ void Document::rebuildConfigured(State& state, std::size_t first, bool all, cons
             continue;
         }
         try {
-            if (const auto binding = config.bindings.find(object.id); binding != config.bindings.end()) {
-                object.shape = evaluate(state, applyBindings(object.parameters, binding->second, formulaValues), object.preview);
-            } else {
-                object.shape = evaluate(state, object.parameters, object.preview);
+            auto parameters = object.parameters;
+            if (previous && i < previous->size()) {
+                const auto& prior = (*previous)[i];
+                // Only rebase when the support was rebuilt by this edit and the
+                // operation still points at the same old reference.
+                const auto sourceChanged = [&](ObjectId body) {
+                    return changed[body - 1] && (*previous)[body - 1].status == Status::Ready
+                        && !state[body - 1].shape.IsSame((*previous)[body - 1].shape);
+                };
+                const auto rebaseFace = [&](ObjectId body, const auto& face) {
+                    return geometry::rebasePlanarReference((*previous)[body - 1].shape, state[body - 1].shape, face);
+                };
+                if (auto* hole = std::get_if<Hole>(&parameters)) {
+                    const auto* old = std::get_if<Hole>(&prior.parameters);
+                    if (old && old->body == hole->body && old->face == hole->face && sourceChanged(hole->body)) {
+                        hole->face = rebaseFace(hole->body, hole->face);
+                    }
+                } else if (auto* treatment = std::get_if<EdgeTreatment>(&parameters)) {
+                    const auto* old = std::get_if<EdgeTreatment>(&prior.parameters);
+                    if (old && old->body == treatment->body && old->edge == treatment->edge
+                        && old->additionalEdges == treatment->additionalEdges && sourceChanged(treatment->body)) {
+                        const auto rebase = [&](const auto& edge) {
+                            return geometry::rebaseEdgeReference((*previous)[treatment->body - 1].shape,
+                                                                  state[treatment->body - 1].shape, edge);
+                        };
+                        treatment->edge = rebase(treatment->edge);
+                        for (auto& edge : treatment->additionalEdges) { edge = rebase(edge); }
+                    }
+                }
             }
+            if (const auto binding = config.bindings.find(object.id); binding != config.bindings.end()) {
+                object.shape = evaluate(state, applyBindings(parameters, binding->second, formulaValues), object.preview);
+            } else {
+                object.shape = evaluate(state, parameters, object.preview);
+            }
+            object.parameters = std::move(parameters);
         } catch (const Standard_Failure& error) {
             object.status = Status::Failed;
             const auto* message = error.GetMessageString();
@@ -1105,7 +1189,7 @@ bool Document::setConfiguration(Configuration configuration)
     validateConfiguration(configuration, objects_);
     const auto validateGeometry = [&](const Configuration& candidate) {
         auto built = objects_;
-        rebuildConfigured(built, 0, true, candidate);
+        rebuildConfigured(built, 0, true, candidate, &objects_);
         for (const auto& object : built) {
             if (object.status == Status::Failed && (candidate.bindings.contains(object.id)
                 || objects_[object.id - 1].status == Status::Ready)) {

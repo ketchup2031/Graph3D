@@ -3,11 +3,14 @@
 #include <QJsonObject>
 #include <QTranslator>
 
+class QMenu;
+class QWidget;
+
 namespace graph3d {
 
 class InterfaceLanguage final : public QTranslator {
 public:
-    explicit InterfaceLanguage(bool russian);
+    explicit InterfaceLanguage(const QString& code);
     ~InterfaceLanguage() override;
 
     bool isEmpty() const override;
@@ -15,12 +18,15 @@ public:
                       const char* disambiguation = nullptr, int n = -1) const override;
 
 private:
-    QJsonObject russian_;
+    QString code_;
+    QJsonObject catalog_;
 };
 
-bool russianLanguagePreferred();
-bool russianInterface();
-void setRussianLanguagePreferred(bool enabled);
+QString preferredLanguage();
+QString currentLanguage();
+bool translatedInterface();
+void setPreferredLanguage(const QString& code);
+void addLanguageChoices(QMenu& menu, QWidget& owner);
 QString localizedDiagnostic(const char* source);
 
 }  // namespace graph3d

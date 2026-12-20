@@ -59,8 +59,10 @@ private:
     void configureAnnotation(document::AnnotationKind kind, int id = 0);
     void chooseCatalogMaterial();
     void exportModel(io::ExchangeFormat format);
-    enum class Machining { Hole, Chamfer, Fillet, SketchFace, ChamferSet, FilletSet, MeasureVertices, MoveFace, RemoveBlend };
+    enum class Machining { Hole, Chamfer, Fillet, SketchFace, ChamferSet, FilletSet, MeasureVertices, MoveFace, RemoveBlend, RepairFace, RepairEdgeSet };
     void startMachining(Machining operation);
+    void repairSupport();
+    void selectFirstFailure();
     void makeHole(int id, const geometry::FaceReference& face);
     void makeEdgeTreatment(int id, const geometry::EdgeReference& edge);
     void endMachining(int id);
@@ -77,6 +79,7 @@ private:
     void createAssemblySpecification();
     void insertLinkedComponent(bool replace);
     void updateLinkedComponents(bool selected);
+    void savePortableAssembly();
     void editPartProperties();
     void showAssemblyInterference();
     void moveAssembly();
@@ -138,6 +141,7 @@ private:
     QAction* createAssembly_ = nullptr;
     QAction* insertLinked_ = nullptr;
     QAction* updateLinked_ = nullptr;
+    QAction* portableAssembly_ = nullptr;
     QAction* updateSelectedLink_ = nullptr;
     QAction* relink_ = nullptr;
     QAction* partProperties_ = nullptr;
@@ -147,6 +151,9 @@ private:
     QAction* assemblyStructure_ = nullptr;
     QList<QAction*> machiningActions_;
     std::optional<Machining> pendingMachining_;
+    int repairOperation_ = 0;
+    QAction* repairSupport_ = nullptr;
+    QAction* firstFailure_ = nullptr;
     QAction* finishEdgeSet_ = nullptr;
     QAction* editAdvanced_ = nullptr;
     QAction* variables_ = nullptr;

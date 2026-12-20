@@ -1,5 +1,6 @@
 #pragma once
 
+#include "drawing/Lettering.h"
 #include "drawing/ModelViews.h"
 
 #include <QHash>
@@ -52,6 +53,14 @@ struct DraftTable {
     bool operator==(const DraftTable&) const = default;
 };
 
+struct NoteLettering {
+    DrawingFont font = DrawingFont::Default; // Inherit the sheet font.
+    int size = 4;
+    bool bold = false;
+    bool italic = false;
+    bool operator==(const NoteLettering&) const = default;
+};
+
 struct DraftItem {
     DraftKind kind = DraftKind::Line;
     QPointF a;
@@ -74,6 +83,7 @@ struct DraftItem {
     // Resolved dimensions carry presentation state. The file stores the references.
     double measurementScale = 1;
     bool lostReference = false;
+    NoteLettering lettering;
     bool operator==(const DraftItem&) const = default;
 };
 
@@ -111,6 +121,7 @@ struct DraftPaper {
     QString requirements;
     bool modelTitle = false;
     std::optional<TitleBlockLayout> titleBlock;
+    DrawingFont font = DrawingFont::Default;
     bool operator==(const DraftPaper&) const = default;
 };
 
@@ -120,11 +131,13 @@ struct FlatPatternReference {
     std::vector<QUuid> geometry;
 };
 
+enum class DraftFormat { A4, A3, A2, A1, A0 };
+
 struct Draft {
     QString title;
     QString number;
     QString author;
-    bool a3 = false;
+    DraftFormat format = DraftFormat::A4;
     std::vector<DraftItem> items;
     std::optional<ModelViews> modelViews;
     DraftPaper paper;
@@ -165,16 +178,27 @@ private:
     const ModelViews* model_ = nullptr;
 };
 
+QString draftFormatName(DraftFormat format);
+std::optional<DraftFormat> parseDraftFormat(const QString& name);
+Draft newEskdDrawing();
 QSizeF draftSize(const Draft& draft);
+QRectF draftFrame(const Draft& draft);
+QRectF draftTitleBlockBounds(const Draft& draft, int sheet = 1);
 bool validItem(const DraftItem& item);
 bool validTitleBlock(const TitleBlockLayout& layout);
 QString draftTitleField(const Draft& draft, TitleField field, int page, int pages);
-QRectF draftItemBounds(const DraftItem& item);
+QRectF draftItemBounds(const DraftItem& item, DrawingFont font = DrawingFont::Default);
 DraftItem translateDraftItem(DraftItem item, QPointF delta);
-void paintDraftItem(QPainter& painter, const DraftItem& item, bool selected = false);
-bool draftHit(const DraftItem& item, QPointF point, double tolerance);
+void paintDraftItem(QPainter& painter, const DraftItem& item, bool selected = false, DrawingFont font = DrawingFont::Default);
+bool draftHit(const DraftItem& item, QPointF point, double tolerance, DrawingFont font = DrawingFont::Default);
 void paintDraft(QPainter& painter, const Draft& draft, bool grid = false, int selected = -1,
                 const DraftItem* preview = nullptr, int sheet = 1, int total = 1);
+enum class DraftIssueKind {
+    EmptyTitle, EmptyDesignation, EmptyAuthor, LostDimensions, LostHatches,
+    OutsideFrame, OverTitleBlock, OutsideViews, CoveredViews, RequirementsOverflow
+};
+struct DraftIssue { int sheet; DraftIssueKind kind; int count = 0; };
+std::vector<DraftIssue> checkDraft(const Draft& draft);
 void exportDraftPdf(const QString& path, const Draft& draft);
 
 }  // namespace graph3d::drawing

@@ -1,7 +1,9 @@
 #pragma once
 
+#include "drawing/Lettering.h"
 #include "drawing/Projection.h"
 
+#include <QSizeF>
 #include <QString>
 
 class QPainter;
@@ -14,10 +16,13 @@ struct SheetOptions {
     QString designation;
     bool dimensions = true;
     bool hiddenLines = true;
+    DrawingFont font = DrawingFont::Default;
+    bool eskd = false;
 };
 
 inline constexpr double sheetWidth = 297;
 inline constexpr double sheetHeight = 210;
+QSizeF quickSheetSize(const SheetOptions& options);
 
 void paintSheet(QPainter& painter, const QRectF& area, const Projections& views, const SheetOptions& options,
                 const Section* section = nullptr);

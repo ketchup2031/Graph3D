@@ -270,6 +270,7 @@ void AssemblyDialog::refreshMates()
             : mate.mode == geometry::MateMode::Angle ? tr("Plane angle")
             : mate.mode == geometry::MateMode::Travel ? tr("Travel limits")
             : mate.mode == geometry::MateMode::Screw ? tr("Screw drive")
+            : mate.mode == geometry::MateMode::AxialDistance ? tr("Axial distance")
             : mate.moving.kind == geometry::MateKind::Plane ? tr("Coincident planes") : tr("Coaxial cylinders");
         return tr("%1 · Component %2 → %3").arg(kind).arg(mate.component).arg(mate.target);
     };
@@ -329,7 +330,7 @@ void AssemblyDialog::addMate(int index)
     sourceFace->setObjectName(QStringLiteral("mateMovingSurface"));
     targetFace->setObjectName(QStringLiteral("mateReferenceSurface"));
     kind->addItems({tr("Coincident planes"), tr("Coaxial cylinders"), tr("Plane distance"), tr("Plane angle"),
-        tr("Travel limits"), tr("Screw drive")});
+        tr("Travel limits"), tr("Screw drive"), tr("Axial distance")});
     opposite->setChecked(true);
     for (int i = 2; i <= static_cast<int>(components.size()); ++i) {
         moving->addItem(tr("Component %1").arg(i), i);
@@ -371,7 +372,7 @@ void AssemblyDialog::addMate(int index)
                 return;
             }
             for (const auto& surface : geometry::assemblySurfaces(object->shape)) {
-                const auto expected = kind->currentIndex() == 1 || kind->currentIndex() == 5
+                const auto expected = kind->currentIndex() == 1 || kind->currentIndex() == 5 || kind->currentIndex() == 6
                     ? geometry::MateKind::Cylinder : geometry::MateKind::Plane;
                 if (surface.kind != expected) {
                     continue;
@@ -401,7 +402,7 @@ void AssemblyDialog::addMate(int index)
         const int type = kind->currentIndex();
         opposite->setChecked(type == 0 || type == 2);
         opposite->setEnabled(type != 4 && type != 5);
-        value->setEnabled(type == 2 || type == 3 || type == 5);
+        value->setEnabled(type == 2 || type == 3 || type == 5 || type == 6);
         lower->setEnabled(type == 4 || type == 5);
         upper->setEnabled(type == 4 || type == 5);
         if (type == 3) { value->setValue(90); }
@@ -434,8 +435,8 @@ void AssemblyDialog::addMate(int index)
         auto mate = geometry::Mate{moving->currentData().toInt(), reference->currentData().toInt(),
                           sourceSurfaces[sourceFace->currentIndex()], targetSurfaces[targetFace->currentIndex()],
                           opposite->isChecked(), type <= 1 ? geometry::MateMode::Align : static_cast<geometry::MateMode>(type - 1),
-                          type == 2 || type == 3 || type == 5 ? value->value() : 0,
-                          type >= 4 ? lower->value() : 0, type >= 4 ? upper->value() : 0};
+                          type == 2 || type == 3 || type == 5 || type == 6 ? value->value() : 0,
+                          type == 4 || type == 5 ? lower->value() : 0, type == 4 || type == 5 ? upper->value() : 0};
         if (index < 0) { mates_.push_back(mate); }
         else { mates_[index] = mate; }
         refreshMates();

@@ -13,6 +13,7 @@
 #include "gui/UserPreferences.h"
 #include "io/Exchange.h"
 #include "io/LinkedComponents.h"
+#include "io/PortableAssembly.h"
 #include "io/SpecificationIO.h"
 #include "io/ProjectIO.h"
 #include "viewport/Viewport.h"
@@ -20,7 +21,6 @@
 #include <Standard_Failure.hxx>
 
 #include <QAction>
-#include <QActionGroup>
 #include <QApplication>
 #include <QCheckBox>
 #include <QCloseEvent>
@@ -44,6 +44,7 @@
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QPushButton>
 #include <QSignalBlocker>
 #include <QStackedWidget>
 #include <QStandardPaths>
@@ -108,6 +109,10 @@ MainWindow::MainWindow(DocumentWindow* host)
     });
     connect(startPage_, &StartPage::openRequested, this, &MainWindow::openProject);
     connect(startPage_, &StartPage::recentRequested, this, [this](const QString& path) { openProjectPath(path); });
+    connect(startPage_, &StartPage::recentRelinkRequested, this, [this](const QString& previous, const QString& replacement) {
+        openProjectPath(replacement);
+        if (projectPath_ == replacement && previous != replacement) { startPage_->forgetProject(previous); }
+    });
     connect(startPage_, &StartPage::exampleRequested, this, [this](const QString& path) { openProjectPath(path, true); });
     connect(startPage_, &StartPage::resumeRequested, this, &MainWindow::showWorkspace);
     connect(startPage_, &StartPage::controlsRequested, this, &MainWindow::showMouseControls);
@@ -399,6 +404,10 @@ void MainWindow::createMenus()
     machiningAction(tr("Fillet…"), "makeFillet", Machining::Fillet);
     machiningAction(tr("Chamfer multiple edges…"), "makeMultiChamfer", Machining::ChamferSet);
     machiningAction(tr("Fillet multiple edges…"), "makeMultiFillet", Machining::FilletSet);
+    firstFailure_ = model->addAction(tr("Go to first failed operation"), this, &MainWindow::selectFirstFailure);
+    firstFailure_->setObjectName(QStringLiteral("firstFailedOperation"));
+    repairSupport_ = model->addAction(tr("Replace operation support…"), this, &MainWindow::repairSupport);
+    repairSupport_->setObjectName(QStringLiteral("repairOperationSupport"));
     featurePattern_ = menuAction(model, tr("Pattern individual operation…"), "patternOperation");
     connect(featurePattern_, &QAction::triggered, this, [this] { configureFeaturePattern(selectedId()); });
     finishEdgeSet_ = menuAction(model, tr("Finish selecting edges"), "finishEdgeSet");
@@ -463,6 +472,7 @@ void MainWindow::createMenus()
     connect(standardParts, &QAction::triggered, this, [this] { configureFastener(); });
     insertLinked_ = menuAction(assemblies, tr("Insert component from file…"), "insertLinkedComponent");
     updateLinked_ = menuAction(assemblies, tr("Update all linked components"), "updateLinkedComponents");
+    portableAssembly_ = menuAction(assemblies, tr("Save portable assembly…"), "savePortableAssembly");
     updateSelectedLink_ = menuAction(assemblies, tr("Update selected component"), "updateSelectedLink");
     relink_ = menuAction(assemblies, tr("Change component source…"), "relinkComponent");
     partProperties_ = menuAction(assemblies, tr("Component properties…"), "componentProperties");
@@ -472,6 +482,7 @@ void MainWindow::createMenus()
     assemblyStructure_ = menuAction(assemblies, tr("Assembly structure…"), "assemblyStructure");
     connect(insertLinked_, &QAction::triggered, this, [this] { insertLinkedComponent(false); });
     connect(updateLinked_, &QAction::triggered, this, [this] { updateLinkedComponents(false); });
+    connect(portableAssembly_, &QAction::triggered, this, &MainWindow::savePortableAssembly);
     connect(updateSelectedLink_, &QAction::triggered, this, [this] { updateLinkedComponents(true); });
     connect(relink_, &QAction::triggered, this, [this] { insertLinkedComponent(true); });
     connect(partProperties_, &QAction::triggered, this, &MainWindow::editPartProperties);
@@ -526,29 +537,7 @@ void MainWindow::createMenus()
         }
     });
 
-    auto* languageMenu = settings->addMenu(tr("Language"));
-    auto* languages = new QActionGroup(languageMenu);
-    const auto languageChoice = [this, languageMenu, languages](const QString& label, const char* name, bool russian) {
-        auto* action = menuAction(languageMenu, label, name);
-        action->setCheckable(true);
-        languages->addAction(action);
-        action->setChecked(russian == russianLanguagePreferred());
-        connect(action, &QAction::triggered, this, [this, russian] {
-            if (russian == russianLanguagePreferred()) {
-                return;
-            }
-            setRussianLanguagePreferred(russian);
-            if (russian != russianInterface()) {
-                QMessageBox::information(this, tr("Language settings"),
-                    tr("Restart Graph3D to apply the language change."));
-            }
-        });
-    };
-    languageChoice(QStringLiteral("English"), "languageEnglish", false);
-    languageChoice(QStringLiteral("Русский"), "languageRussian", true);
-    connect(languageMenu, &QMenu::aboutToShow, this, [languages] {
-        languages->actions().at(russianLanguagePreferred() ? 1 : 0)->setChecked(true);
-    });
+    addLanguageChoices(*settings->addMenu(tr("Language")), *this);
 
     auto* help = menuBar()->addMenu(tr("&Help"));
     help->addAction(tr("Mouse controls"), this, &MainWindow::showMouseControls);
@@ -749,6 +738,12 @@ void MainWindow::updateActions()
     properties_->setEnabled(modeling);
     editSketch_->setEnabled(modeling && sketch && !pendingMachining_);
     const bool available = modeling && !pendingMachining_;
+    firstFailure_->setEnabled(available && document_.firstFailedOperation());
+    if (repairSupport_) {
+        const auto* sketchSupport = object ? std::get_if<geometry::Sketch>(&object->parameters) : nullptr;
+        repairSupport_->setEnabled(available && object && (std::holds_alternative<document::Hole>(object->parameters)
+            || std::holds_alternative<document::EdgeTreatment>(object->parameters) || (sketchSupport && sketchSupport->support)));
+    }
     variables_->setEnabled(available);
     featurePattern_->setEnabled(available && object && validBody(*object) && document::featureBase(object->parameters));
     const bool selectedBody = object && validBody(*object);
@@ -763,7 +758,8 @@ void MainWindow::updateActions()
     measureBody_->setEnabled(available && selectedBody);
     measureDistance_->setEnabled(available && selectedBody && bodies >= 2);
     finishEdgeSet_->setEnabled(modeling && !pickedEdges_.empty()
-        && (pendingMachining_ == Machining::ChamferSet || pendingMachining_ == Machining::FilletSet));
+        && (pendingMachining_ == Machining::ChamferSet || pendingMachining_ == Machining::FilletSet
+            || pendingMachining_ == Machining::RepairEdgeSet));
     newFaceSketch_->setEnabled(modeling && !pendingMachining_ && object && object->visible && validBody(*object));
     extrude_->setEnabled(modeling && profile && object->status == document::Status::Ready);
     revolve_->setEnabled(modeling && profile && object->status == document::Status::Ready);
@@ -778,6 +774,10 @@ void MainWindow::updateActions()
         || (linked && !linked->record.children.empty()));
     insertLinked_->setEnabled(available);
     updateLinked_->setEnabled(available && hasLinks);
+    portableAssembly_->setEnabled(available && std::ranges::any_of(document_.objects(), [](const auto& entry) {
+        const auto* external = std::get_if<document::LinkedComponent>(&entry.parameters);
+        return std::holds_alternative<document::Assembly>(entry.parameters) || (external && !external->record.children.empty());
+    }));
     updateSelectedLink_->setEnabled(available && linked);
     relink_->setEnabled(available && linked);
     partProperties_->setEnabled(available && object && document::isBody(object->parameters));
@@ -1063,11 +1063,11 @@ void MainWindow::editFeature(int id, const std::function<bool()>& action)
             showSceneError(tr("%1: %2").arg(objectName(object), localizedDiagnostic(object.error.c_str())));
             return;
         }
-        const auto waiting = std::count_if(document_.objects().begin(), document_.objects().end(),
-            [](const auto& candidate) { return candidate.status != document::Status::Ready; });
-        report(waiting ? tr("Rebuilt %1. %2 operations need attention in the model tree.")
-                         .arg(objectName(object)).arg(waiting)
-                       : tr("Rebuilt %1 and its dependent operations.").arg(objectName(object)));
+        if (const auto* failed = document_.firstFailedOperation()) {
+            report(tr("First failed operation: %1. %2").arg(objectName(*failed), localizedDiagnostic(failed->error.c_str())));
+        } else {
+            report(tr("Rebuilt %1 and its dependent operations.").arg(objectName(object)));
+        }
     } catch (const std::exception& error) {
         showSceneError(localizedDiagnostic(error.what()));
     }
@@ -1193,7 +1193,7 @@ bool MainWindow::saveProject(bool choosePath)
     auto path = projectPath_;
     if (choosePath || path.isEmpty()) {
         QFileDialog dialog(this, tr("Save Graph3D project"), path, tr("Graph3D projects (*.graph3d)"));
-        dialog.setOption(QFileDialog::DontUseNativeDialog, darkThemeEnabled() || russianInterface());
+        dialog.setOption(QFileDialog::DontUseNativeDialog, darkThemeEnabled() || translatedInterface());
         dialog.setAcceptMode(QFileDialog::AcceptSave);
         dialog.setDefaultSuffix(QStringLiteral("graph3d"));
         if (dialog.exec() != QDialog::Accepted || dialog.selectedFiles().isEmpty()) {
@@ -1264,7 +1264,7 @@ void MainWindow::openProject()
     }
     const auto path = QFileDialog::getOpenFileName(this, tr("Open Graph3D project"), projectPath_,
                                                   tr("Graph3D files (*.graph3d *.g3draw);;3D projects (*.graph3d);;2D drawings (*.g3draw)"), nullptr,
-                                                  (darkThemeEnabled() || russianInterface()) ? QFileDialog::DontUseNativeDialog : QFileDialog::Options{});
+                                                  (darkThemeEnabled() || translatedInterface()) ? QFileDialog::DontUseNativeDialog : QFileDialog::Options{});
     if (!path.isEmpty()) {
         openProjectPath(path);
     }
@@ -1342,7 +1342,7 @@ void MainWindow::importModel(io::ExchangeFormat format)
     const auto filter = step ? tr("STEP files (*.step *.stp)") : stl ? tr("STL files (*.stl)")
         : tr("IGES files (*.iges *.igs)");
     const auto path = QFileDialog::getOpenFileName(this, title, projectPath_, filter, nullptr,
-                                                  (darkThemeEnabled() || russianInterface()) ? QFileDialog::DontUseNativeDialog : QFileDialog::Options{});
+                                                  (darkThemeEnabled() || translatedInterface()) ? QFileDialog::DontUseNativeDialog : QFileDialog::Options{});
     if (path.isEmpty()) {
         return;
     }
@@ -1373,7 +1373,7 @@ void MainWindow::exportModel(io::ExchangeFormat format)
         path = info.dir().filePath(info.completeBaseName());
     }
     QFileDialog dialog(this, tr("Export visible bodies"), path, filter);
-    dialog.setOption(QFileDialog::DontUseNativeDialog, darkThemeEnabled() || russianInterface());
+    dialog.setOption(QFileDialog::DontUseNativeDialog, darkThemeEnabled() || translatedInterface());
     dialog.setAcceptMode(QFileDialog::AcceptSave);
     dialog.setDefaultSuffix(step ? QStringLiteral("step") : stl ? QStringLiteral("stl") : QStringLiteral("iges"));
     if (dialog.exec() != QDialog::Accepted || dialog.selectedFiles().isEmpty()) {
@@ -1420,8 +1420,63 @@ void MainWindow::startMachining(Machining operation)
     }
 }
 
+void MainWindow::selectFirstFailure()
+{
+    if (const auto* failed = document_.firstFailedOperation()) {
+        const int id = failed->id;
+        for (auto* item = items_.value(id); item; item = item->parent()) { item->setExpanded(true); }
+        refreshDocument(id);
+        report(tr("%1: %2").arg(objectName(*failed), localizedDiagnostic(failed->error.c_str())));
+    }
+}
+
+void MainWindow::repairSupport()
+{
+    const auto* operation = document_.find(selectedId());
+    if (!operation) { return; }
+    int body = 0;
+    auto mode = SubshapePick::Face;
+    if (const auto* hole = std::get_if<document::Hole>(&operation->parameters)) {
+        body = hole->body;
+    } else if (const auto* edges = std::get_if<document::EdgeTreatment>(&operation->parameters)) {
+        body = edges->body;
+        mode = SubshapePick::EdgeSet;
+    } else if (const auto* sketch = std::get_if<geometry::Sketch>(&operation->parameters); sketch && sketch->support) {
+        body = sketch->support->body;
+        mode = SubshapePick::SketchFace;
+    }
+    const auto* source = document_.find(body);
+    if (!source || source->status != document::Status::Ready || source->shape.IsNull()) {
+        report(tr("Repair the input body before replacing this support."));
+        return;
+    }
+    auto preview = document_;
+    preview.clearHistory();
+    for (const auto& item : document_.objects()) {
+        if (item.visible != (item.id == body)) { preview.setVisible(item.id, item.id == body); }
+    }
+    const int id = operation->id;
+    viewport_->syncDocument(preview);
+    if (!viewport_->beginSubshapePick(body, mode)) {
+        viewport_->syncDocument(document_);
+        return;
+    }
+    repairOperation_ = id;
+    pendingMachining_ = mode == SubshapePick::EdgeSet ? Machining::RepairEdgeSet : Machining::RepairFace;
+    viewport_->fitScene();
+    updateActions();
+    report(mode == SubshapePick::EdgeSet
+        ? tr("Select replacement edges and press Enter. Esc cancels.")
+        : tr("Click the new planar support. For a hole, click its new center. Esc cancels."));
+}
+
 void MainWindow::endMachining(int id)
 {
+    if (repairOperation_) {
+        id = repairOperation_;
+        repairOperation_ = 0;
+        viewport_->syncDocument(document_);
+    }
     pendingMachining_.reset();
     pickedEdges_.clear();
     pickedVertex_.reset();
@@ -1506,7 +1561,7 @@ void MainWindow::insertLinkedComponent(bool replace)
     const auto title = replace ? tr("Change component source") : tr("Insert component from file");
     const auto path = QFileDialog::getOpenFileName(this, title, old ? QString::fromStdString(old->sourcePath) : projectPath_,
         tr("Graph3D projects (*.graph3d)"), nullptr,
-        (darkThemeEnabled() || russianInterface()) ? QFileDialog::DontUseNativeDialog : QFileDialog::Options{});
+        (darkThemeEnabled() || translatedInterface()) ? QFileDialog::DontUseNativeDialog : QFileDialog::Options{});
     if (path.isEmpty()) {
         return;
     }
@@ -1567,6 +1622,43 @@ void MainWindow::updateLinkedComponents(bool selected)
         });
         report(failed == document_.objects().end() ? tr("Linked components updated.")
             : tr("Linked components updated. Check the mates of %1.").arg(objectName(*failed)));
+    } catch (const std::exception& error) {
+        QMessageBox::warning(this, title, localizedDiagnostic(error.what()));
+    } catch (const Standard_Failure& error) {
+        QMessageBox::warning(this, title, localizedDiagnostic(error.GetMessageString()));
+    }
+}
+
+void MainWindow::savePortableAssembly()
+{
+    if (projectPath_.isEmpty() && !saveProject(true)) { return; }
+    const auto title = tr("Save portable assembly");
+    const QFileInfo project(projectPath_);
+    QDialog dialog(this);
+    dialog.setWindowTitle(title);
+    QFormLayout form(&dialog);
+    auto* folder = new QLineEdit(QDir::toNativeSeparators(project.absoluteDir().filePath(
+        project.completeBaseName() + QStringLiteral("-package"))), &dialog);
+    form.addRow(tr("New folder"), folder);
+    QStringList documents;
+    auto* choose = new QPushButton(tr("Select drawings and specifications…"), &dialog);
+    form.addRow(tr("Optional documents"), choose);
+    connect(choose, &QPushButton::clicked, &dialog, [&] {
+        const auto files = QFileDialog::getOpenFileNames(&dialog, tr("Select drawings and specifications"),
+            project.absolutePath(), tr("Graph3D documents (*.g3draw *.g3spec)"));
+        if (files.isEmpty()) { return; }
+        documents = files;
+        choose->setText(tr("Documents selected: %1").arg(files.size()));
+    });
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog);
+    form.addRow(buttons);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    if (dialog.exec() != QDialog::Accepted || folder->text().trimmed().isEmpty()) { return; }
+    try {
+        const auto path = io::savePortableAssembly(document_, projectPath_,
+            project.absoluteDir().absoluteFilePath(folder->text().trimmed()), documents);
+        report(tr("Portable assembly saved to %1.").arg(QDir::toNativeSeparators(path)));
     } catch (const std::exception& error) {
         QMessageBox::warning(this, title, localizedDiagnostic(error.what()));
     } catch (const Standard_Failure& error) {
@@ -1708,6 +1800,12 @@ void MainWindow::showAssemblyStructure()
 
 void MainWindow::makeHole(int id, const geometry::FaceReference& face)
 {
+    if (pendingMachining_ == Machining::RepairFace) {
+        const auto operation = repairOperation_;
+        endMachining(id);
+        editFeature(operation, [&] { return document_.reattachPlanarSupport(operation, face); });
+        return;
+    }
     if (pendingMachining_ == Machining::SketchFace) {
         endMachining(id);
         geometry::Sketch sketch;
@@ -1816,7 +1914,8 @@ void MainWindow::configureHole(int id, const geometry::FaceReference& face, geom
 
 void MainWindow::makeEdgeTreatment(int id, const geometry::EdgeReference& edge)
 {
-    if (pendingMachining_ == Machining::ChamferSet || pendingMachining_ == Machining::FilletSet) {
+    if (pendingMachining_ == Machining::ChamferSet || pendingMachining_ == Machining::FilletSet
+        || pendingMachining_ == Machining::RepairEdgeSet) {
         const auto match = std::ranges::find(pickedEdges_, edge);
         if (match == pickedEdges_.end()) {
             pickedEdges_.push_back(edge);
@@ -1838,11 +1937,19 @@ void MainWindow::makeEdgeTreatment(int id, const geometry::EdgeReference& edge)
 
 void MainWindow::finishEdgeSet()
 {
-    if (pickedEdges_.empty() || (pendingMachining_ != Machining::ChamferSet && pendingMachining_ != Machining::FilletSet)) {
+    if (pickedEdges_.empty() || (pendingMachining_ != Machining::ChamferSet && pendingMachining_ != Machining::FilletSet
+        && pendingMachining_ != Machining::RepairEdgeSet)) {
         return;
     }
     if (pickedEdges_.size() > 64) {
         statusBar()->showMessage(tr("Select at most 64 edges."));
+        return;
+    }
+    if (pendingMachining_ == Machining::RepairEdgeSet) {
+        const auto operation = repairOperation_;
+        auto edges = std::move(pickedEdges_);
+        viewport_->cancelSubshapePick();
+        editFeature(operation, [&] { return document_.reattachTreatmentEdges(operation, std::move(edges)); });
         return;
     }
     const auto kind = pendingMachining_ == Machining::ChamferSet

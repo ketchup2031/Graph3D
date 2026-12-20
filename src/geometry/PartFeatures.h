@@ -41,6 +41,9 @@ FaceReference locateHole(const TopoDS_Face& face, Point3 rayOrigin, Point3 rayDi
 EdgeReference referenceEdge(const TopoDS_Edge& edge);
 std::vector<FaceReference> planarFaces(const TopoDS_Shape& body);
 std::vector<EdgeReference> twoFaceEdges(const TopoDS_Shape& body);
+// Rebase a reference only when the old support and its replacement are unambiguous.
+FaceReference rebasePlanarReference(const TopoDS_Shape& before, const TopoDS_Shape& after, const FaceReference& reference);
+EdgeReference rebaseEdgeReference(const TopoDS_Shape& before, const TopoDS_Shape& after, const EdgeReference& reference);
 TopoDS_Face resolveExactPlanarFace(const TopoDS_Shape& body, const FaceReference& reference);
 TopoDS_Shape treatEdges(const TopoDS_Shape& body, std::span<const EdgeReference> edges, EdgeTreatmentKind kind,
                        double size, bool followTangency = false, std::optional<double> endRadius = {});

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(Graph3D VERSION 0.2.0 LANGUAGES CXX)
+project(Graph3D VERSION 0.3.0 LANGUAGES CXX)
 
 find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets)
 if(Qt6_VERSION VERSION_GREATER_EQUAL 7)
@@ -39,11 +39,19 @@ add_library(graph3d_document STATIC src/document/Document.cpp src/document/Formu
 set_target_properties(graph3d_document PROPERTIES CXX_EXTENSIONS OFF)
 target_link_libraries(graph3d_document PUBLIC graph3d_geometry)
 
-add_library(graph3d_drawing STATIC src/drawing/Projection.cpp src/drawing/ProjectedEdges.cpp src/drawing/ModelReference.cpp src/drawing/ModelViews.cpp src/drawing/DrawingSheet.cpp src/drawing/Draft.cpp src/drawing/DraftCurves.cpp src/drawing/Specification.cpp src/drawing/SpecificationDocument.cpp)
+add_library(graph3d_drawing STATIC src/drawing/Lettering.cpp src/drawing/Projection.cpp src/drawing/ProjectedEdges.cpp src/drawing/ModelReference.cpp src/drawing/ModelViews.cpp src/drawing/DrawingSheet.cpp src/drawing/Draft.cpp src/drawing/DraftCurves.cpp src/drawing/Specification.cpp src/drawing/SpecificationDocument.cpp)
+qt_add_resources(graph3d_drawing drawing_fonts PREFIX "/" FILES
+    resources/fonts/Graph3DTechnical-Italic.ttf
+    resources/fonts/DejaVuSans.ttf resources/fonts/DejaVuSans-Bold.ttf
+    resources/fonts/DejaVuSans-Oblique.ttf resources/fonts/DejaVuSans-BoldOblique.ttf
+    resources/fonts/DejaVuSerif.ttf resources/fonts/DejaVuSerif-Bold.ttf
+    resources/fonts/DejaVuSerif-Italic.ttf resources/fonts/DejaVuSerif-BoldItalic.ttf
+    resources/fonts/DejaVuSansMono.ttf resources/fonts/DejaVuSansMono-Bold.ttf
+    resources/fonts/DejaVuSansMono-Oblique.ttf resources/fonts/DejaVuSansMono-BoldOblique.ttf)
 set_target_properties(graph3d_drawing PROPERTIES CXX_EXTENSIONS OFF)
 target_link_libraries(graph3d_drawing PUBLIC graph3d_geometry Qt6::Gui PRIVATE TKHLR TKG3d TKTopAlgo TKGeomBase TKPrim TKBO)
 
-add_library(graph3d_io STATIC src/io/FileIO.cpp src/io/ProjectIO.cpp src/io/LinkedComponents.cpp src/io/Exchange.cpp src/io/StructuredExchange.cpp src/io/DraftIO.cpp src/io/DxfIO.cpp src/io/DwgIO.cpp src/io/ModelViewsIO.cpp src/io/AssemblyDrawingIO.cpp src/io/SpecificationIO.cpp src/io/FlatDrawing.cpp)
+add_library(graph3d_io STATIC src/io/FileIO.cpp src/io/ProjectIO.cpp src/io/LinkedComponents.cpp src/io/PortableAssembly.cpp src/io/Exchange.cpp src/io/StructuredExchange.cpp src/io/DraftIO.cpp src/io/DxfIO.cpp src/io/DwgIO.cpp src/io/ModelViewsIO.cpp src/io/AssemblyDrawingIO.cpp src/io/SpecificationIO.cpp src/io/FlatDrawing.cpp)
 set_target_properties(graph3d_io PROPERTIES CXX_EXTENSIONS OFF)
 target_link_libraries(graph3d_io PUBLIC graph3d_document Qt6::Core
     PRIVATE graph3d_drawing TKDESTEP TKDEIGES TKDESTL TKXCAF TKLCAF TKXSBase TKMesh TKTopAlgo)
@@ -74,19 +82,27 @@ add_library(graph3d_ui STATIC src/gui/DocumentWindow.cpp src/gui/DocumentWindow.
     src/viewport/Viewport.h)
 qt_add_resources(graph3d_ui start_examples PREFIX "/" FILES
     examples/flange.graph3d examples/stepped-bushing.graph3d examples/angle-bracket.graph3d)
-qt_add_resources(graph3d_ui interface_language PREFIX "/" FILES resources/translations/ru.json)
+qt_add_resources(graph3d_ui interface_language PREFIX "/" FILES
+    resources/translations/ru.json resources/translations/de.json resources/translations/es.json)
 set_target_properties(graph3d_ui PROPERTIES AUTOMOC ON CXX_EXTENSIONS OFF)
 target_link_libraries(graph3d_ui PUBLIC Qt6::Widgets graph3d_document
     PRIVATE graph3d_io graph3d_drawing TKV3d TKOpenGl TKService)
 target_link_libraries(Graph3D PRIVATE graph3d_ui)
 
+add_executable(graph3d-mcp src/mcp/main.cpp src/mcp/ModelTools.cpp)
+set_target_properties(graph3d-mcp PROPERTIES CXX_EXTENSIONS OFF)
+target_compile_definitions(graph3d-mcp PRIVATE GRAPH3D_VERSION="${PROJECT_VERSION}")
+target_link_libraries(graph3d-mcp PRIVATE graph3d_io graph3d_drawing Qt6::Gui TKTopAlgo TKGeomBase)
+
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     include(GNUInstallDirs)
-    install(TARGETS Graph3D RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+    install(TARGETS Graph3D graph3d-mcp RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
     install(FILES packaging/linux/graph3d.desktop DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/applications")
     install(FILES resources/icons/graph3d.png DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/icons/hicolor/512x512/apps")
-    install(FILES THIRD_PARTY_NOTICES.md DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/doc/graph3d")
+    install(FILES THIRD_PARTY_NOTICES.md docs/mcp.md resources/fonts/DejaVu-LICENSE.txt resources/fonts/Graph3DTechnical-OFL.txt DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/doc/graph3d")
     install(DIRECTORY examples/ DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/graph3d/examples" FILES_MATCHING PATTERN "*.graph3d")
+    install(FILES examples/mcp/openai_client.py examples/mcp/http_gateway.py examples/mcp/requirements.txt
+        DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/graph3d/examples/mcp")
 
     set(CPACK_GENERATOR DEB)
     set(CPACK_PACKAGE_NAME graph3d)
@@ -104,6 +120,12 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(mcp_model_test tests/mcp/ModelToolsTest.cpp)
+    set_target_properties(mcp_model_test PROPERTIES CXX_EXTENSIONS OFF)
+    target_link_libraries(mcp_model_test PRIVATE graph3d_io)
+    add_test(NAME mcp_model COMMAND mcp_model_test "$<TARGET_FILE:graph3d-mcp>")
+    set_tests_properties(mcp_model PROPERTIES TIMEOUT 90)
+
     add_executable(preview_box_test tests/geometry/PreviewBoxTest.cpp)
     set_target_properties(preview_box_test PROPERTIES CXX_EXTENSIONS OFF)
     target_link_libraries(preview_box_test PRIVATE graph3d_geometry)

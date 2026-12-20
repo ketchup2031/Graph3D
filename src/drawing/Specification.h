@@ -1,5 +1,6 @@
 #pragma once
 
+#include "drawing/Lettering.h"
 #include "drawing/ModelViews.h"
 
 #include <QStringList>
@@ -21,6 +22,6 @@ std::vector<SpecificationPage> paginateSpecification(const AssemblyDrawing& asse
 void paintSpecificationPage(QPainter& painter, const AssemblyDrawing& assembly,
                             const SpecificationPage& page, int sheet, int index, int count);
 QPointF positionOrigin(const ModelViews& model, const SpecificationRow& row, int instance, int view);
-void paintPositionCallouts(QPainter& painter, const ModelViews& model);
+void paintPositionCallouts(QPainter& painter, const ModelViews& model, DrawingFont family = DrawingFont::Default);
 
 }  // namespace graph3d::drawing

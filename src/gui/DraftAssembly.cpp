@@ -52,7 +52,7 @@ void DraftWindow::linkSpecification()
     if (!draft_.modelViews || !draft_.modelViews->assembly) { return; }
     const auto path = QFileDialog::getOpenFileName(this, tr("Link specification document"), draft_.modelViews->specificationPath,
         tr("Graph3D specifications (*.g3spec)"), nullptr,
-        darkThemeEnabled() || russianInterface() ? QFileDialog::DontUseNativeDialog : QFileDialog::Options{});
+        darkThemeEnabled() || translatedInterface() ? QFileDialog::DontUseNativeDialog : QFileDialog::Options{});
     if (path.isEmpty()) { return; }
     try {
         auto model = *draft_.modelViews;

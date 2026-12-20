@@ -384,6 +384,100 @@ TopoDS_Face resolveSketchFace(const TopoDS_Shape& body, const FaceReference& ref
     throw std::invalid_argument("The sketch support face could not be matched after rebuilding.");
 }
 
+FaceReference rebasePlanarReference(const TopoDS_Shape& before, const TopoDS_Shape& after,
+                                    const FaceReference& reference)
+{
+    try {
+        resolveExactPlanarFace(after, reference);
+        return reference;
+    } catch (const std::invalid_argument&) {}
+    // A same-normal replacement must admit the original point projected along
+    // the normal, and the same test in reverse must identify the original face.
+    const auto original = resolveExactPlanarFace(before, reference);
+    const auto replacement = resolveSketchFace(after, reference);
+    const auto plane = BRepAdaptor_Surface(replacement).Plane();
+    const auto p = point(reference.center);
+    const auto normal = plane.Axis().Direction();
+    const auto moved = p.Translated(gp_Vec(normal) * -gp_Vec(plane.Location(), p).Dot(gp_Vec(normal)));
+    const FaceReference result{xyz(moved.XYZ()), reference.outward};
+    if (!resolveSketchFace(before, result).IsSame(original)) {
+        throw std::invalid_argument("The original planar face could not be matched after rebuilding.");
+    }
+    return result;
+}
+
+EdgeReference rebaseEdgeReference(const TopoDS_Shape& before, const TopoDS_Shape& after,
+                                 const EdgeReference& reference)
+{
+    try {
+        findEdge(singleSolid(after), reference);
+        return reference;
+    } catch (const std::invalid_argument&) {}
+    const auto lost = [] { return std::invalid_argument("The original two-face edge could not be matched after rebuilding."); };
+    if (reference.curveType != GeomAbs_Line) { throw lost(); }
+    using Adjacency = TopTools_IndexedDataMapOfShapeListOfShape;
+    Adjacency oldEdges, newEdges;
+    const auto oldSolid = singleSolid(before), newSolid = singleSolid(after);
+    TopExp::MapShapesAndUniqueAncestors(oldSolid, TopAbs_EDGE, TopAbs_FACE, oldEdges);
+    TopExp::MapShapesAndUniqueAncestors(newSolid, TopAbs_EDGE, TopAbs_FACE, newEdges);
+    const auto original = findEdge(oldSolid, reference);
+    struct Support { gp_Dir normal; double offset; };
+    const auto supports = [](const Adjacency& edges, int index) -> std::optional<std::array<Support, 2>> {
+        if (edges.FindFromIndex(index).Size() != 2) { return {}; }
+        std::array<Support, 2> result{};
+        int i = 0;
+        for (const auto& surface : edges.FindFromIndex(index)) {
+            const auto face = TopoDS::Face(surface);
+            const BRepAdaptor_Surface adaptor(face);
+            if (adaptor.GetType() != GeomAbs_Plane) { return {}; }
+            const auto plane = adaptor.Plane();
+            const auto normal = outwardNormal(face, plane);
+            result[i++] = {normal, plane.Location().XYZ().Dot(normal.XYZ())};
+        }
+        return result;
+    };
+    const auto match = [&](const Adjacency& from, const TopoDS_Edge& source, const Adjacency& to) {
+        const auto planes = supports(from, from.FindIndex(source));
+        if (!planes) { throw lost(); }
+        const auto sample = referenceEdge(source);
+        const auto base = point(sample.samples.front());
+        const gp_Vec span(base, point(sample.samples.back()));
+        const double length = span.Magnitude();
+        if (length <= tolerance) { throw lost(); }
+        const auto direction = span / length;
+        TopoDS_Edge result;
+        for (int i = 1; i <= to.Extent(); ++i) {
+            const auto edge = TopoDS::Edge(to.FindKey(i));
+            double first = 0, last = 0;
+            if (BRep_Tool::Degenerated(edge) || BRep_Tool::Curve(edge, first, last).IsNull()
+                || BRepAdaptor_Curve(edge).GetType() != GeomAbs_Line) { continue; }
+            const auto candidate = supports(to, i);
+            if (!candidate) { continue; }
+            const auto sameNormal = [](const Support& a, const Support& b) { return a.normal.Dot(b.normal) > 1 - 1.e-8; };
+            auto [a, b] = *candidate;
+            if (!sameNormal((*planes)[0], a)) { std::swap(a, b); }
+            if (!sameNormal((*planes)[0], a) || !sameNormal((*planes)[1], b)
+                || (std::abs(a.offset - (*planes)[0].offset) > tolerance
+                    && std::abs(b.offset - (*planes)[1].offset) > tolerance)) { continue; }
+            const auto samples = referenceEdge(edge);
+            const double t0 = gp_Vec(base, point(samples.samples.front())).Dot(direction);
+            const double t1 = gp_Vec(base, point(samples.samples.back())).Dot(direction);
+            // Preserve an end of the edge along its axis. A detached or replaced
+            // segment on the same line is not enough evidence.
+            const auto [low, high] = std::minmax(t0, t1);
+            if (std::min(length, high) - std::max(0.0, low) <= tolerance
+                || (std::abs(low) > tolerance && std::abs(high - length) > tolerance)) { continue; }
+            if (!result.IsNull()) { throw std::invalid_argument("The original edge is ambiguous after rebuilding."); }
+            result = edge;
+        }
+        if (result.IsNull()) { throw lost(); }
+        return result;
+    };
+    const auto rebased = match(oldEdges, original, newEdges);
+    if (!match(newEdges, rebased, oldEdges).IsSame(original)) { throw lost(); }
+    return referenceEdge(rebased);
+}
+
 TopoDS_Shape drillHole(const TopoDS_Shape& body, const FaceReference& reference, HoleSize size)
 {
     positive(size.diameter, "The hole diameter must be positive.");

@@ -253,11 +253,10 @@ void DraftCanvas::paintEvent(QPaintEvent*)
     painter.translate(origin());
     painter.scale(scale(), scale());
     drawing::paintDraft(painter, draft_, grid_, selected_, preview_ ? &*preview_ : nullptr, page_, total_);
-    const auto size = drawing::draftSize(draft_);
-    painter.setClipRect(QRectF(QPointF{}, size).marginsRemoved(QMarginsF(20, 5, 5, 5)));
+    painter.setClipRect(drawing::draftFrame(draft_));
     const auto ghost = pendingItem(cursor_);
     if (ghost && drawing::validItem(*ghost)) {
-        drawing::paintDraftItem(painter, *ghost, true);
+        drawing::paintDraftItem(painter, *ghost, true, draft_.paper.font);
     }
     if (tool_ && underMouse()) {
         painter.setPen(QPen(QColor("#2469a5"), 0.18));
@@ -272,9 +271,7 @@ void DraftCanvas::paintEvent(QPaintEvent*)
 
 bool DraftCanvas::canPlace(QPointF point) const
 {
-    const auto frame = QRectF(QPointF{}, drawing::draftSize(draft_)).marginsRemoved(QMarginsF(20, 5, 5, 5));
-    const QRectF title(frame.right() - 145, frame.bottom() - 24, 145, 24);
-    return frame.contains(point) && !title.contains(point);
+    return drawing::draftFrame(draft_).contains(point) && !drawing::draftTitleBlockBounds(draft_, page_).contains(point);
 }
 
 void DraftCanvas::addLine(QPointF end)
@@ -317,7 +314,7 @@ int DraftCanvas::hitItem(QPointF point, bool curvesOnly) const
             continue;
         }
         if (drawing::draftHit(drawing::isDimension(item.kind) || item.kind == DraftKind::Hatch
-            ? geometry.resolve(item) : item, point, 6 / scale())) {
+            ? geometry.resolve(item) : item, point, 6 / scale(), draft_.paper.font)) {
             if (item.kind != DraftKind::Hatch) {
                 return i;
             }

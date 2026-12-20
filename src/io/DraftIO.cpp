@@ -175,6 +175,16 @@ drawing::DraftItem decodeItem(const QJsonObject& entry, int version, int& remain
     } else if (item.kind > DraftKind::Vertical) {
         fileError(QStringLiteral("Invalid drawing geometry."));
     }
+    if (entry.contains("lettering")) {
+        const auto style = entry.value("lettering").toObject();
+        const auto font = parseDrawingFont(style.value("font").toString());
+        if (version < 13 || item.kind != DraftKind::Text || !font || !style.value("bold").isBool()
+            || !style.value("italic").isBool() || !style.value("size").isDouble()) {
+            fileError(QStringLiteral("Invalid drawing lettering."));
+        }
+        item.lettering = {*font, style.value("size").toInt(-1), style.value("bold").toBool(),
+                          style.value("italic").toBool()};
+    }
     item.id = version >= 2 ? readId(entry.value("id")) : QUuid::createUuid();
     if (version >= 2) {
         item.anchorA = readAnchor(entry.value("anchorA"));
@@ -258,13 +268,14 @@ drawing::TitleBlockLayout readTitleBlock(const QJsonObject& object)
 
 drawing::Draft decodeSheet(const QJsonObject& root, int version, const QString& path, int& remaining)
 {
-    const auto paper = root.value("paper").toString();
+    const auto format = drawing::parseDraftFormat(root.value("paper").toString());
     const auto items = root.value("items").toArray();
-    if ((paper != "A4" && paper != "A3") || !root.value("items").isArray() || items.size() > maxItems) {
+    if (!format || (version < 12 && *format != drawing::DraftFormat::A4 && *format != drawing::DraftFormat::A3)
+        || !root.value("items").isArray() || items.size() > maxItems) {
         fileError(QStringLiteral("Invalid drawing sheet or item list."));
     }
     drawing::Draft draft{readText(root.value("title")), readText(root.value("number")),
-                         readText(root.value("author")), paper == "A3", {}};
+                         readText(root.value("author")), *format, {}};
     draft.items.reserve(items.size());
     if (version >= 5) {
         if (!root.value("portrait").isBool() || !root.value("eskd").isBool()
@@ -277,7 +288,7 @@ drawing::Draft decodeSheet(const QJsonObject& root, int version, const QString& 
         if (layers.isEmpty() || layers.size() > drawing::maxLayers) {
             fileError(QStringLiteral("Invalid drawing layers."));
         }
-        if (draft.paper.eskd && !draft.a3 && !draft.paper.portrait) {
+        if (draft.paper.eskd && draft.format == drawing::DraftFormat::A4 && !draft.paper.portrait) {
             fileError(QStringLiteral("ESKD drawings on A4 require portrait orientation."));
         }
         draft.layers.clear();
@@ -289,6 +300,11 @@ drawing::Draft decodeSheet(const QJsonObject& root, int version, const QString& 
             draft.layers.push_back({readText(layer.value("name")), layer.value("visible").toBool(),
                                     layer.value("locked").toBool()});
         }
+    }
+    if (root.contains("font")) {
+        const auto font = drawing::parseDrawingFont(root.value("font").toString());
+        if (version < 13 || !font) { fileError(QStringLiteral("Invalid drawing lettering.")); }
+        draft.paper.font = *font;
     }
     if (version >= 7) {
         if (root.contains("modelTitle") && !root.value("modelTitle").isBool()) {
@@ -372,6 +388,11 @@ QJsonObject encodeItem(const drawing::DraftItem& item, int version, int& remaini
             entry.insert("loops", loops);
         }
     }
+    if (item.lettering != drawing::NoteLettering{}) {
+        const auto& style = item.lettering;
+        entry.insert("lettering", QJsonObject{{"font", drawing::drawingFontKey(style.font)}, {"size", style.size},
+                                            {"bold", style.bold}, {"italic", style.italic}});
+    }
     if (!item.hatchBoundaries.empty()) {
         QJsonArray loops;
         for (const auto& loop : item.hatchBoundaries) {
@@ -440,7 +461,7 @@ QJsonObject encodeSheet(const QString& path, const drawing::Draft& draft, int ve
         }
         items.append(encodeItem(item, version, remaining));
     }
-    QJsonObject root{{"paper", draft.a3 ? "A3" : "A4"}, {"title", draft.title}, {"number", draft.number},
+    QJsonObject root{{"paper", drawing::draftFormatName(draft.format)}, {"title", draft.title}, {"number", draft.number},
         {"author", draft.author}, {"items", items}};
     if (draft.flatPattern) {
         QJsonArray ids;
@@ -457,7 +478,7 @@ QJsonObject encodeSheet(const QString& path, const drawing::Draft& draft, int ve
             || draft.paper.organization.size() > 200 || draft.paper.requirements.size() > 2400) {
             fileError(QStringLiteral("Invalid drawing sheet settings."));
         }
-        if (draft.paper.eskd && !draft.a3 && !draft.paper.portrait) {
+        if (draft.paper.eskd && draft.format == drawing::DraftFormat::A4 && !draft.paper.portrait) {
             fileError(QStringLiteral("ESKD drawings on A4 require portrait orientation."));
         }
         QJsonArray layers;
@@ -474,6 +495,12 @@ QJsonObject encodeSheet(const QString& path, const drawing::Draft& draft, int ve
         root.insert("requirements", draft.paper.requirements);
         root.insert("layers", layers);
     }
+    if (draft.paper.font != drawing::DrawingFont::Default) {
+        if (draft.paper.font < drawing::DrawingFont::Default || draft.paper.font > drawing::DrawingFont::Technical) {
+            fileError(QStringLiteral("Invalid drawing lettering."));
+        }
+        root.insert("font", drawing::drawingFontKey(draft.paper.font));
+    }
     if (draft.paper.modelTitle) {
         root.insert("modelTitle", true);
     }
@@ -485,6 +512,17 @@ QJsonObject encodeSheet(const QString& path, const drawing::Draft& draft, int ve
 
 int draftVersion(const drawing::Draft& draft)
 {
+    const auto styled = [](const drawing::Draft& sheet) {
+        const auto styledItem = [](const drawing::DraftItem& item) { return item.lettering != drawing::NoteLettering{}; };
+        return sheet.paper.font != drawing::DrawingFont::Default || std::ranges::any_of(sheet.items, [&](const auto& item) {
+            return styledItem(item) || std::ranges::any_of(item.fragment, styledItem);
+        });
+    };
+    if (styled(draft) || std::ranges::any_of(draft.additionalSheets, styled)) { return 13; }
+    const auto largeFormat = [](const auto& sheet) {
+        return sheet.format != drawing::DraftFormat::A4 && sheet.format != drawing::DraftFormat::A3;
+    };
+    if (largeFormat(draft) || std::ranges::any_of(draft.additionalSheets, largeFormat)) { return 12; }
     const auto hasAnnotations = [](const auto& sheet) {
         return sheet.modelViews && !sheet.modelViews->annotationSelection.empty();
     };
@@ -547,7 +585,7 @@ drawing::Draft openDraft(const QString& path)
 {
     const auto root = QJsonDocument::fromJson(readFile(path)).object();
     const int version = root.value("version").toInt();
-    if (root.value("format") != QJsonValue("Graph3D Drawing") || version < 1 || version > 11
+    if (root.value("format") != QJsonValue("Graph3D Drawing") || version < 1 || version > 13
         || root.value("unit") != QJsonValue("mm")) {
         fileError(QStringLiteral("This is not a supported Graph3D drawing."));
     }

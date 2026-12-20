@@ -1,6 +1,7 @@
 #include "gui/StartPage.h"
 
 #include "drawing/Projection.h"
+#include "gui/InterfaceLanguage.h"
 #include "gui/UserPreferences.h"
 #include "io/ProjectIO.h"
 
@@ -8,10 +9,12 @@
 #include <QIcon>
 #include <QDir>
 #include <QFileInfo>
+#include <QFileDialog>
 #include <QFont>
 #include <QFrame>
 #include <QGridLayout>
 #include <QLabel>
+#include <QMenu>
 #include <QPainter>
 #include <QPainterPath>
 #include <QResizeEvent>
@@ -448,6 +451,16 @@ void StartPage::rememberProject(const QString& path)
     refreshRecents();
 }
 
+void StartPage::forgetProject(const QString& path)
+{
+    auto settings = userSettings();
+    auto paths = settings.value(QLatin1String(recentKey)).toStringList();
+    paths.removeAll(path);
+    settings.setValue(QLatin1String(recentKey), paths);
+    settings.sync();
+    refreshRecents();
+}
+
 void StartPage::refreshRecents()
 {
     while (auto* item = recentLayout_->takeAt(0)) {
@@ -474,10 +487,28 @@ void StartPage::refreshRecents()
         button->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         button->setText(fontMetrics().elidedText(title, Qt::ElideMiddle, 135));
         if (!file.isFile()) {
-            button->setEnabled(false);
             button->setToolTip(tr("File not found: %1").arg(QDir::toNativeSeparators(path)));
         }
-        connect(button, &QPushButton::clicked, this, [this, path] { emit recentRequested(path); });
+        const auto locate = [this, path, title] {
+            const auto directory = QFileInfo(path).absolutePath();
+            const auto replacement = QFileDialog::getOpenFileName(this, tr("Locate moved document"),
+                QDir(directory).exists() ? QDir(directory).filePath(title) : QDir::homePath(),
+                tr("Supported files (*.graph3d *.g3draw *.g3spec *.dxf *.dwg)"), nullptr,
+                (darkThemeEnabled() || translatedInterface()) ? QFileDialog::DontUseNativeDialog : QFileDialog::Options{});
+            if (!replacement.isEmpty()) { emit recentRelinkRequested(path, replacement); }
+        };
+        connect(button, &QPushButton::clicked, this, [this, path, locate] {
+            if (QFileInfo(path).isFile()) { emit recentRequested(path); }
+            else { locate(); }
+        });
+        button->setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(button, &QWidget::customContextMenuRequested, this, [this, button, path, locate](QPoint position) {
+            QMenu menu(this);
+            auto* relink = menu.addAction(tr("Locate moved document…"));
+            auto* forget = menu.addAction(tr("Remove from recent projects"));
+            if (const auto* command = menu.exec(button->mapToGlobal(position)); command == relink) { locate(); }
+            else if (command == forget) { forgetProject(path); }
+        });
         recentLayout_->addWidget(button);
     }
 }

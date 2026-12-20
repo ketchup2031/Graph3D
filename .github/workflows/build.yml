@@ -26,6 +26,10 @@ jobs:
             mingw-w64-ucrt-x86_64-ninja
             mingw-w64-ucrt-x86_64-qt6-base
             mingw-w64-ucrt-x86_64-opencascade
-      - run: cmake --preset dev
+      - run: cmake --preset dev -DGRAPH3D_GUI_TESTS=ON
       - run: cmake --build --preset dev
-      - run: ctest --preset dev
+      - run: ctest --preset dev -E '^viewport$'
+      - run: |
+          build/dev/viewport_test.exe startPageWorkflow germanAndSpanishInterface drawingFontWorkflow newDrawingUsesEskdByDefault \
+            documentTabsAndCrashRecovery linkedDimensionsAndViewArrangement -o -,txt
+          build/dev/Graph3D.exe --verify-installation examples/flange.graph3d

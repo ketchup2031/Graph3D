@@ -275,6 +275,10 @@ int translate(AssemblyComponentState& state, const std::vector<Resolved>& relati
                 return relation.index;
             }
             if (relation.mode == MateMode::Screw && !apply(target, screwTravel)) { return relation.index; }
+            if (relation.mode == MateMode::AxialDistance) {
+                const auto reference = vector(relation.target.direction).Transformed(relation.targetTransform);
+                if (!apply(reference, relation.value)) { return relation.index; }
+            }
         }
     }
     state.translations = fixed ? 0 : 3 - static_cast<int>(translation.rows.size());
@@ -517,6 +521,8 @@ static AssemblySolution solvePoses(std::span<const PlacedBody> bodies, std::span
             || (mate.mode == MateMode::Distance && planes && finiteValue && std::abs(mate.value) <= maxComponentOffset)
             || (mate.mode == MateMode::Angle && finiteValue && mate.value >= 0 && mate.value <= 180)
             || (mate.mode == MateMode::Travel && planes && range)
+            || (mate.mode == MateMode::AxialDistance && cylinders && finiteValue
+                && std::abs(mate.value) <= maxComponentOffset)
             || (mate.mode == MateMode::Screw && cylinders && range && finiteValue && std::abs(mate.value) >= .001
                 && std::abs(mate.value) <= maxComponentOffset);
         if (!valid(mate.moving) || !valid(mate.reference) || !validMode

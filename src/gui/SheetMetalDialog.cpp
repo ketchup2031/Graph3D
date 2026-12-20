@@ -125,7 +125,7 @@ void MainWindow::showFlatSheet(bool dxf)
     if(!object || !std::holds_alternative<geometry::SheetMetal>(object->parameters)) { report(tr("Select a sheet metal part.")); return; }
     try {
         if (!dxf && projectPath_.isEmpty() && !saveProject(false)) { return; }
-        auto draft=io::flatDrawing(std::get<geometry::SheetMetal>(document_.effectiveParameters(id)));
+        auto draft=io::flatDrawing(std::get<geometry::SheetMetal>(document_.effectiveParameters(id)), !dxf);
         if (!dxf) {
             draft.flatPattern = drawing::FlatPatternReference{projectPath_,id,{}};
             for (const auto& item : draft.items) { draft.flatPattern->geometry.push_back(item.id); }

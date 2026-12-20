@@ -6,9 +6,12 @@
 #include "io/DxfIO.h"
 #include "io/FileIO.h"
 #include "io/ModelViewsIO.h"
+#include "geometry/Primitives.h"
 #include "geometry/SketchModeling.h"
 #include "geometry/SketchConstraints.h"
 #include "io/ProjectIO.h"
+#include "io/PortableAssembly.h"
+#include "io/SpecificationIO.h"
 
 #include <BRepGProp.hxx>
 #include <GProp_GProps.hxx>
@@ -16,6 +19,8 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QFontInfo>
+#include <QRawFont>
 #include <QGuiApplication>
 #include <QImage>
 #include <QLineF>
@@ -235,7 +240,7 @@ void verifyMultiSheetDrawing(const QDir& source, const QDir& output)
     draft.title = QStringLiteral("Ступенчатая втулка");
     draft.number = QStringLiteral("G3D-002");
     draft.author = QStringLiteral("Graph3D");
-    draft.a3 = true;
+    draft.format = draw::DraftFormat::A3;
     draft.paper.eskd = true;
     draft.paper.material = QStringLiteral("Сталь 45");
     draft.paper.organization = QStringLiteral("Graph3D");
@@ -344,7 +349,7 @@ void verifyParametricBracket(const QDir& output)
     check(std::abs(properties.Mass() - volume) < .001, "The bracket's through cut was lost");
 
     draw::Draft draft;
-    draft.a3 = true;
+    draft.format = draw::DraftFormat::A3;
     draft.title = QStringLiteral("Parametric angle bracket");
     draft.number = QStringLiteral("G3D-014");
     draft.modelViews = io::buildModelViews(firstSource, body, {}, draw::draftSize(draft));
@@ -387,6 +392,37 @@ void verifyParametricBracket(const QDir& output)
     }
     check(rejected && document.revision() == revision && document.find(body)->shape.IsSame(updatedShape),
           "An invalid sketch edit modified the committed model");
+
+    // Measure the thickness on a linked view of the machined bracket.
+    const auto hole = initial.addHole(body, {{48, 12, 12}, {0, 0, 1}}, {8, 1, true});
+    const auto edges = geom::twoFaceEdges(initial.find(hole)->shape);
+    const auto corner = std::ranges::find_if(edges, [](const auto& edge) {
+        return std::abs(edge.samples.front()[0] - 60) < 1.e-6 && std::abs(edge.samples.front()[1]) < 1.e-6
+            && std::abs(edge.samples.front()[2] - edge.samples.back()[2]) > 11.9;
+    });
+    check(corner != edges.end(), "Missing bracket edge for chamfer");
+    const auto chamfer = initial.addEdgeTreatment(hole, *corner, geom::EdgeTreatmentKind::Chamfer, 1.5);
+    const auto machined = output.filePath("machined-bracket.graph3d");
+    io::saveProject(machined, initial);
+    draw::Draft measured;
+    measured.modelViews = io::buildModelViews(io::openModelSource(machined), chamfer, {}, draw::draftSize(measured));
+    const QPointF middle(85, 75);
+    measured.modelViews->layout[0] = {middle, 1};
+    const auto top = draw::pickModelGeometry(*measured.modelViews, middle - QPointF(0, 6), .1);
+    const auto bottom = draw::pickModelGeometry(*measured.modelViews, middle + QPointF(0, 6), .1);
+    check(top && bottom, "Could not attach a thickness dimension to the machined bracket");
+    draw::DraftItem thickness{draw::DraftKind::Vertical, top->position, bottom->position, middle + QPointF(42, 0)};
+    thickness.anchorA = top->reference;
+    thickness.anchorB = bottom->reference;
+    check(draw::draftDimensionText(draw::DraftGeometry(measured).resolve(thickness)) == "12",
+          "Initial bracket thickness dimension is wrong");
+    check(initial.editExtrude(body, 19) && !initial.firstFailedOperation(), "Bracket lost a machining feature during rebuild");
+    io::saveProject(machined, initial);
+    measured.modelViews = io::buildModelViews(io::openModelSource(machined), chamfer, {}, draw::draftSize(measured),
+                                             &*measured.modelViews);
+    const auto value = draw::DraftGeometry(measured).resolve(thickness);
+    check(!value.lostReference && draw::draftDimensionText(value) == "19",
+          "The bracket thickness dimension lost its attachment during rebuild");
 }
 
 void verifySketchOnFace(const QDir& output)
@@ -542,12 +578,57 @@ void verifyAssemblyDrawing(const QDir& output)
         "Removing a position left obsolete callouts");
     check(assembly.undo(), "Assembly composition change was not undoable");
     io::saveProject(modelPath, assembly);
+
+    // Include a linked drawing and specification, then move the finished folder.
+    const auto specPath = output.filePath("fixture-assembly.g3spec");
+    draw::SpecificationDocument spec;
+    spec.sourcePath = modelPath;
+    spec.drawingPath = draftPath;
+    spec.assemblyId = id;
+    draw::mergeSpecification(spec, *io::readSpecificationAssembly(spec));
+    io::saveSpecification(specPath, spec);
+    io::attachSpecification(*saved.modelViews, specPath);
+    io::saveDraft(draftPath, saved);
+
+    const auto package = output.filePath("portable-fixture");
+    const auto staged = io::savePortableAssembly(assembly, modelPath, package, {draftPath});
+    check(QFileInfo::exists(staged), "The portable assembly was not written");
+    auto relocation = output;
+    check(relocation.rename("portable-fixture", "moved-fixture"), "Could not move the assembly package");
+    const QDir moved(output.filePath("moved-fixture"));
+    const auto movedModel = moved.filePath(QFileInfo(modelPath).fileName());
+    const auto movedDraft = moved.filePath(QFileInfo(draftPath).fileName());
+    const auto movedSpec = moved.filePath(QFileInfo(specPath).fileName());
+    auto portable = io::openProject(movedModel);
+    auto copiedDraft = io::openDraft(movedDraft);
+    auto copiedSpec = io::openSpecification(movedSpec);
+    check(portable.find(id)->status == doc::Status::Ready
+        && !io::updateLinkedComponents(portable, movedModel), "Copied snapshots do not match the relocated sources");
+    check(io::specificationMatches(copiedSpec, *copiedDraft.modelViews)
+        && QFileInfo(copiedDraft.modelViews->specificationPath) == QFileInfo(movedSpec)
+        && copiedDraft.modelViews->assembly->callouts.size() == 3,
+        "Relocating the assembly lost the document links or position callouts");
+
+    const auto newStud = moved.filePath("assembly-parts/stud.graph3d");
+    check(stud.editExtrude(stem, 26), "Could not replace the packaged stud geometry");
+    io::saveProject(newStud, stud);
+    check(io::updateLinkedComponents(portable, movedModel), "Could not refresh the replacement after relocation");
+    io::saveProject(movedModel, portable);
+    auto refreshed = io::buildModelViews(io::openModelSource(movedModel), id, {}, draw::draftSize(copiedDraft), &*copiedDraft.modelViews);
+    draw::mergeSpecification(copiedSpec, *io::readSpecificationAssembly(copiedSpec));
+    check(refreshed.assembly->callouts.size() == 3 && refreshed.assembly->rows[1].position == copiedSpec.rows[1].position
+        && refreshed.assembly->rows[1].instances.size() == 2 && copiedSpec.rows[1].quantity == 2
+        && std::abs(refreshed.geometry->views.front.height - 36) < 1.e-6,
+        "Drawing and specification positions diverged after replacing the stud");
+    const auto originalStud = io::openProject(studPath);
+    check(std::get<doc::Extrude>(originalStud.find(stem)->parameters).distance == 18,
+        "The portable edit modified the original stud");
 }
 
 void verifyDraft(const QDir& output)
 {
     using enum draw::DraftKind;
-    const draw::Draft draft{"Mounting plate", "G3D-2D-001", "Graph3D", false, {
+    const draw::Draft draft{"Mounting plate", "G3D-2D-001", "Graph3D", draw::DraftFormat::A4, {
         {Rectangle, {70, 55}, {210, 145}},
         {Circle, {105, 100}, {117, 100}},
         {Circle, {175, 100}, {187, 100}},
@@ -564,7 +645,7 @@ void verifyDraft(const QDir& output)
         item.id = QUuid{};
     }
     check(reopened.items == draft.items && reopened.title == draft.title && reopened.number == draft.number
-          && reopened.author == draft.author && reopened.a3 == draft.a3, "Draft data changed after reloading");
+          && reopened.author == draft.author && reopened.format == draft.format, "Draft data changed after reloading");
     check(draw::draftHit(draft.items[1], {117, 100}, .1)
           && !draw::draftHit(draft.items[1], {105, 100}, .1), "Circle selection ignores the circumference");
     QFile pdf(output.filePath("mounting-plate.pdf"));
@@ -889,7 +970,7 @@ void verifyDrawingViews(const QDir& output)
     io::saveProject(source, model);
 
     draw::Draft drawing;
-    drawing.a3 = true;
+    drawing.format = draw::DraftFormat::A3;
     auto settings = io::buildModelViews(io::openModelSource(source), body, {}, draw::draftSize(drawing));
     const auto top = settings.geometry->views.top.id;
     const auto add = [&](draw::DrawingViewKind kind, const char* name, QPointF center, std::vector<QPointF> path = {}) {
@@ -1004,6 +1085,136 @@ void verifyExtendedDraft(const QDir& output)
     check(draw::DraftGeometry(reopened).resolve(reopened.items[4]).loops == newFill.loops,
           "Hatch associations did not survive saving");
     draw::exportDraftPdf(output.filePath("stage21-drawing.pdf"), reopened);
+}
+
+void verifyFormatsAndReleaseCheck(const QDir& output)
+{
+    using enum draw::DraftFormat;
+    using draw::DraftIssueKind;
+    const std::array formats{A4, A3, A2, A1, A0};
+    const std::array mathSizes{QSizeF(210, 297), QSizeF(297, 420), QSizeF(420, 594),
+                               QSizeF(594, 841), QSizeF(841, 1189)};
+    const auto has = [](const auto& issues, int page, DraftIssueKind kind, int count) {
+        return std::ranges::any_of(issues, [=](const auto& e) {
+            return e.sheet == page && e.kind == kind && e.count == count;
+        });
+    };
+    draw::Draft draft;
+    for (std::size_t i = 0; i < formats.size(); ++i) {
+        draw::Draft* page = i == 0 ? &draft : &draft.additionalSheets.emplace_back();
+        page->format = formats[i];
+        page->paper.eskd = true;
+        page->paper.portrait = true;
+        page->title = "Plate";
+        page->number = "G3D.032";
+        page->author = "Graph3D";
+        check(draw::draftSize(*page) == mathSizes[i], "Incorrect portrait format size");
+        if (i % 2 == 1) { page->paper.portrait = false; }
+        if (i > 0) {
+            page->title.clear();
+            page->author.clear();
+        }
+        check(draw::draftFrame(*page) == QRectF(20, 5, draw::draftSize(*page).width() - 25,
+                                              draw::draftSize(*page).height() - 10), "Wrong frame margins");
+        page->items.push_back({draw::DraftKind::Line, {40, 35}, {80, 35}});
+    }
+    const auto native = output.filePath("stage32-formats.g3draw");
+    io::saveDraft(native, draft);
+    const auto restored = io::openDraft(native);
+    check(restored.additionalSheets.size() == 4, "Mixed formats lost drawing sheets");
+    for (std::size_t i = 0; i < formats.size(); ++i) {
+        const auto& page = i == 0 ? restored : restored.additionalSheets[i - 1];
+        const auto size = i % 2 ? mathSizes[i].transposed() : mathSizes[i];
+        check(page.format == formats[i] && draw::draftSize(page) == size, "Format or orientation did not survive reopen");
+    }
+    check(draw::checkDraft(restored).empty(), "Valid ESKD drawing raised release issues");
+    draw::exportDraftPdf(output.filePath("stage32-formats.pdf"), restored);
+    auto invalid = restored;
+    invalid.number.clear();
+    auto& page = invalid.additionalSheets.front();
+    page.items.push_back({draw::DraftKind::Line, {19, 40}, {70, 40}});
+    page.items.push_back({draw::DraftKind::Line, {380, 286}, {390, 286}});
+    page.layers.emplace_back(draw::DraftLayer{"Hidden", false, false});
+    auto hidden = page.items[1];
+    hidden.layer = 1;
+    page.items.push_back(hidden);
+    draw::DraftItem dimension{draw::DraftKind::Horizontal, {70, 90}, {120, 90}, {85, 100}};
+    dimension.anchorA = draw::DraftReference{QUuid::createUuid(), draw::DraftAnchor::Start};
+    page.items.push_back(dimension);
+    const auto issues = draw::checkDraft(invalid);
+    check(has(issues, 1, DraftIssueKind::EmptyDesignation, 0), "Missing drawing designation was not detected");
+    check(has(issues, 2, DraftIssueKind::OutsideFrame, 1), "Frame check missed a visible out-of-bounds line");
+    check(has(issues, 2, DraftIssueKind::OverTitleBlock, 1), "Title block overlap was not detected");
+    check(has(issues, 2, DraftIssueKind::LostDimensions, 1), "Lost dimension was not detected");
+}
+
+void verifyDrawingLettering(const QDir& output)
+{
+    using enum draw::DrawingFont;
+    for (const auto family : {Sans, Serif, Mono}) {
+        auto font = draw::drawingLettering(family, 8);
+        font.setBold(true);
+        font.setItalic(true);
+        const QFontInfo actual(font);
+        const auto raw = QRawFont::fromFont(font);
+        check(actual.family() == draw::drawingFontName(family) && actual.bold() && actual.italic(),
+              "A bundled drawing font or its style did not load");
+        check(raw.supportsCharacter(U'Ж') && raw.supportsCharacter(U'ñ') && raw.supportsCharacter(U'ü'),
+              "A bundled drawing font lost a required glyph");
+    }
+    draw::Draft draft;
+    draft.title = QStringLiteral("Platte · Placa · Пластина");
+    draft.number = "G3D.013";
+    draft.author = "Graph3D";
+    draft.paper.font = Serif;
+    draft.paper.requirements = QStringLiteral("Fläche · Superficie · Поверхность");
+    auto& note = draft.items.emplace_back(draw::DraftItem{draw::DraftKind::Text, {40, 35}});
+    note.text = QStringLiteral("Graph3D — Zeichnung, dibujo, чертёж");
+    const auto normal = draw::draftItemBounds(note, Serif);
+    note.lettering = {Mono, 8, true, true};
+    const auto bounds = draw::draftItemBounds(note, Serif);
+    check(bounds.width() > normal.width() && draw::draftHit(note, bounds.center(), .1, Serif),
+          "Styled text bounds and selection do not match");
+    auto& second = draft.additionalSheets.emplace_back();
+    second.paper.font = Sans;
+    second.items.push_back(note);
+    second.items.front().lettering = {};
+    const auto path = output.filePath("lettering.g3draw");
+    io::saveDraft(path, draft);
+    const auto reopened = io::openDraft(path);
+    check(reopened.paper.font == Serif && reopened.additionalSheets.front().paper.font == Sans
+          && reopened.items.front().lettering == note.lettering
+          && reopened.additionalSheets.front().items.front().lettering == draw::NoteLettering{},
+          "Drawing fonts did not survive a save and reopen");
+    check(io::exportDxfReport(output.filePath("lettering.dxf"), reopened).value("Text formatting") == 1,
+          "The DXF report did not disclose lost lettering settings");
+    draw::exportDraftPdf(output.filePath("lettering.pdf"), reopened);
+
+    auto technical = draw::newEskdDrawing();
+    auto font = draw::drawingLettering(technical.paper.font, 10);
+    const QFontInfo actual(font);
+    const auto raw = QRawFont::fromFont(font);
+    check(actual.family() == QStringLiteral("Graph3D Technical") && actual.italic()
+        && raw.supportsCharacter(U'Ж') && raw.supportsCharacter(U'⌀'),
+          "Technical italic font or drawing glyphs did not load");
+    technical.title = QStringLiteral("Кронштейн");
+    technical.number = QStringLiteral("Г3Д.001");
+    technical.author = QStringLiteral("Graph3D");
+    technical.paper.requirements = QStringLiteral("Размеры в миллиметрах.");
+    technical.items = {{draw::DraftKind::Rectangle, {45, 50}, {150, 100}},
+                       {draw::DraftKind::Circle, {75, 75}, {85, 75}},
+                       {draw::DraftKind::Circle, {120, 75}, {130, 75}},
+                       {draw::DraftKind::Horizontal, {45, 50}, {150, 50}, {95, 39}},
+                       {draw::DraftKind::Text, {46, 125}, {}, {}, QStringLiteral("Сечение А–А · ⌀20 ±0,1")}};
+    const auto techPath = output.filePath("gost-default.g3draw");
+    io::saveDraft(techPath, technical);
+    const auto saved = io::openDraft(techPath);
+    check(saved.paper.font == Technical && saved.paper.eskd && draw::draftSize(saved) == QSizeF(210, 297)
+        && draw::checkDraft(saved).empty(), "New ESKD defaults did not survive reopen");
+    draw::exportDraftPdf(output.filePath("gost-default.pdf"), saved);
+    const auto cube = geom::makePrimitive(geom::Primitive::Cube);
+    draw::savePdf(output.filePath("gost-from-model.pdf"), draw::project(cube),
+        {QStringLiteral("Куб"), QStringLiteral("Г3Д.002"), true, true, Technical, true});
 }
 
 void verifyDxf(const QDir& output)
@@ -1121,6 +1332,8 @@ int main(int argc, char** argv)
         verifyLinkedDimensions(output);
         verifyDrawingViews(output);
         verifyExtendedDraft(output);
+        verifyFormatsAndReleaseCheck(output);
+        verifyDrawingLettering(output);
         verifyDxf(output);
         const auto face = geom::makeProfile({geom::Plane::XY, {geom::Rectangle{{0, 0}, {10, 20}}}});
         bool rejected = false;

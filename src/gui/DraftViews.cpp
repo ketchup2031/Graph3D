@@ -266,6 +266,55 @@ void DraftWindow::manageDrawingViews()
     controls->addWidget(edit);
     controls->addWidget(remove);
 
+    auto* alignment = new QHBoxLayout;
+    layout->addLayout(alignment);
+    auto* axis = new QComboBox(&dialog);
+    axis->setObjectName(QStringLiteral("drawingViewAlignment"));
+    axis->addItem(tr("Align vertically (same X)"));
+    axis->addItem(tr("Align horizontally (same Y)"));
+    alignment->addWidget(axis);
+    auto* target = new QComboBox(&dialog);
+    target->setObjectName(QStringLiteral("drawingViewAlignmentTarget"));
+    alignment->addWidget(target, 1);
+    auto* align = new QPushButton(tr("Align to view"), &dialog);
+    align->setObjectName(QStringLiteral("alignDrawingView"));
+    alignment->addWidget(align);
+    const auto canMove = [&](int row) {
+        if (row < 0 || row >= list->count()) { return false; }
+        if (row < 3) { return updated.showBase[row]; }
+        return updated.additional[row - 3].kind != DrawingViewKind::Local;
+    };
+    const auto center = [&](int row) -> QPointF& {
+        return row < 3 ? updated.layout[row].center : updated.additional[row - 3].placement.center;
+    };
+    const auto updateAlignment = [&] {
+        target->clear();
+        const int row = list->currentRow();
+        if (canMove(row)) {
+            for (int other = 0; other < list->count(); ++other) {
+                if (other != row && canMove(other)) { target->addItem(list->item(other)->text(), other); }
+            }
+        }
+        align->setEnabled(target->count() > 0);
+        target->setEnabled(target->count() > 0);
+        axis->setEnabled(target->count() > 0);
+    };
+    connect(list, &QListWidget::currentRowChanged, &dialog, updateAlignment);
+    connect(align, &QPushButton::clicked, &dialog, [&] {
+        const int row = list->currentRow();
+        if (!canMove(row) || target->currentIndex() < 0) { return; }
+        auto& next = center(row);
+        const auto before = next;
+        const auto reference = center(target->currentData().toInt());
+        if (axis->currentIndex() == 0) { next.setX(reference.x()); }
+        else { next.setY(reference.y()); }
+        modified |= before != next;
+        align->setText(tr("Aligned"));
+    });
+    const auto resetAlignmentLabel = [=] { align->setText(tr("Align to view")); };
+    connect(axis, &QComboBox::currentIndexChanged, &dialog, resetAlignmentLabel);
+    connect(target, &QComboBox::currentIndexChanged, &dialog, resetAlignmentLabel);
+
     const auto populate = [&](int row) {
         const QSignalBlocker block(list);
         list->clear();
@@ -277,6 +326,7 @@ void DraftWindow::manageDrawingViews()
             list->addItem(shownName(view));
         }
         list->setCurrentRow(std::clamp(row, 0, list->count() - 1));
+        updateAlignment();
     };
     populate(0);
     connect(list, &QListWidget::itemChanged, &dialog, [&](QListWidgetItem* item) {
@@ -284,6 +334,7 @@ void DraftWindow::manageDrawingViews()
         if (index >= 0 && index < 3) {
             updated.showBase[index] = item->checkState() == Qt::Checked;
             modified = true;
+            updateAlignment();
         }
     });
 

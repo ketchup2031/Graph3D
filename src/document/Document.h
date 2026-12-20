@@ -250,6 +250,10 @@ public:
     bool editRevolve(ObjectId id, geometry::Axis axis, double offset, double angle,
                      std::optional<ObjectId> datumAxis = {});
     bool editHole(ObjectId id, geometry::HoleSize size);
+    bool reattachPlanarSupport(ObjectId id, geometry::FaceReference face);
+    bool reattachTreatmentEdges(ObjectId id, std::vector<geometry::EdgeReference> edges);
+    const Object* firstFailedOperation() const;
+    void rebuildAll();
     bool editEdgeTreatment(ObjectId id, double size);
     bool editEdgeTreatment(ObjectId id, EdgeTreatment treatment);
     ObjectId addEdgeTreatment(EdgeTreatment treatment);
@@ -272,7 +276,7 @@ private:
     ObjectId append(Parameters parameters);
     void commit(State next);
     void rebuild(State& state, std::size_t first, bool all = false) const;
-    static void rebuildConfigured(State&, std::size_t first, bool all, const Configuration&);
+    static void rebuildConfigured(State&, std::size_t first, bool all, const Configuration&, const State* previous = nullptr);
 
     struct Snapshot { State objects; std::uint64_t revision; Configuration configuration; };
     State objects_;

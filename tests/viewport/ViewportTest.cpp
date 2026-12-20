@@ -55,6 +55,21 @@
 
 namespace {
 
+void allowDraftPdfExport(QWidget* parent)
+{
+    auto* timer = new QTimer(parent);
+    timer->setInterval(25);
+    QObject::connect(timer, &QTimer::timeout, parent, [timer] {
+        auto* dialog = QApplication::activeModalWidget();
+        if (!dialog || dialog->objectName() != QStringLiteral("draftReleaseWarning")) { return; }
+        timer->stop();
+        timer->deleteLater();
+        dialog->findChild<QPushButton*>("exportDespiteDraftIssues")->click();
+    });
+    timer->start();
+    QTimer::singleShot(2500, timer, &QObject::deleteLater);
+}
+
 void drag(QWidget* widget, Qt::MouseButton button, QPoint from, QPoint to)
 {
     QTest::mousePress(widget, button, Qt::NoModifier, from);
@@ -146,6 +161,11 @@ private slots:
                 form->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
             });
             manager->findChild<QPushButton*>("addDrawingView")->click();
+            auto* axis = manager->findChild<QComboBox*>("drawingViewAlignment");
+            auto* target = manager->findChild<QComboBox*>("drawingViewAlignmentTarget");
+            axis->setCurrentIndex(1);
+            target->setCurrentIndex(target->findData(2));
+            manager->findChild<QPushButton*>("alignDrawingView")->click();
             manager->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
         });
         action("manageDrawingViews")->trigger();
@@ -153,9 +173,54 @@ private slots:
         const auto updated = io::openDraft(draftPath);
         QCOMPARE(updated.modelViews->additional.size(), 1);
         QCOMPARE(updated.modelViews->additional.front().name, QStringLiteral("ISO"));
-        QCOMPARE(updated.modelViews->additional.front().placement.center.x(), 95.0);
+        QCOMPARE(updated.modelViews->additional.front().placement.center, QPointF(95, 120));
         QCOMPARE(measured(), QStringLiteral("⌀12"));
         QVERIFY(window.close());
+    }
+
+    void newDrawingUsesEskdByDefault()
+    {
+        using namespace graph3d;
+        QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        DocumentWindow home(nullptr, directory.filePath("recovery"));
+        home.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&home));
+        auto* tabs = home.findChild<QTabWidget*>("documentTabs");
+        home.findChild<QPushButton*>("startNewDrawing")->click();
+        auto* editor = qobject_cast<DraftWindow*>(tabs->currentWidget());
+        QVERIFY(editor);
+        auto* settings = editor->findChild<QAction*>("draftSheetSettings");
+        QTimer::singleShot(0, editor, [] {
+            auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            QVERIFY(dialog);
+            QCOMPARE(dialog->findChild<QComboBox*>("draftPaper")->currentData().toInt(),
+                     static_cast<int>(drawing::DraftFormat::A4));
+            QCOMPARE(dialog->findChild<QComboBox*>("draftOrientation")->currentIndex(), 1);
+            QVERIFY(dialog->findChild<QCheckBox*>("draftEskd")->isChecked());
+            QCOMPARE(dialog->findChild<QComboBox*>("draftSheetFont")->currentData().toInt(),
+                     static_cast<int>(drawing::DrawingFont::Technical));
+            dialog->reject();
+        });
+        settings->trigger();
+        editor->findChild<QAction*>("addDraftSheet")->trigger();
+        const auto path = directory.filePath("default.g3draw");
+        QTimer::singleShot(0, editor, [path] {
+            auto* dialog = qobject_cast<QFileDialog*>(QApplication::activeModalWidget());
+            QVERIFY(dialog);
+            dialog->selectFile(path);
+            static_cast<QDialog*>(dialog)->accept();
+        });
+        editor->findChild<QAction*>("saveDraft")->trigger();
+        const auto draft = io::openDraft(path);
+        QCOMPARE(draft.additionalSheets.size(), std::size_t(1));
+        for (const auto* sheet : {&draft, &draft.additionalSheets.front()}) {
+            QCOMPARE(drawing::draftSize(*sheet), QSizeF(210, 297));
+            QVERIFY(sheet->paper.eskd);
+            QCOMPARE(sheet->paper.font, drawing::DrawingFont::Technical);
+        }
+        QVERIFY(home.close());
     }
 
     void draftTemplatesAndFragments()
@@ -208,8 +273,8 @@ private slots:
         auto* canvas = active->findChild<DraftCanvas*>("draftCanvas");
         QVERIFY(canvas);
         const auto click = [canvas](QPointF page) {
-            const double scale = std::min((canvas->width() - 32) / 297.0, (canvas->height() - 32) / 210.0);
-            const QPointF origin((canvas->width() - 297 * scale) / 2, (canvas->height() - 210 * scale) / 2);
+            const double scale = std::min((canvas->width() - 32) / 210.0, (canvas->height() - 32) / 297.0);
+            const QPointF origin((canvas->width() - 210 * scale) / 2, (canvas->height() - 297 * scale) / 2);
             QTest::mouseClick(canvas, Qt::LeftButton, {}, (origin + page * scale).toPoint());
         };
         action("draftEllipse")->trigger();
@@ -254,6 +319,10 @@ private slots:
         graph3d::drawing::Draft initial;
         initial.items.push_back({graph3d::drawing::DraftKind::Line, {45, 65}, {105, 65}});
         graph3d::io::saveDraft(original, initial);
+        const auto modelPath = temporary.filePath("model.graph3d");
+        graph3d::document::Document initialModel;
+        initialModel.addPrimitive(graph3d::geometry::Primitive::Cube);
+        graph3d::io::saveProject(modelPath, initialModel);
 
         graph3d::DocumentWindow window(nullptr, root);
         window.show();
@@ -289,31 +358,46 @@ private slots:
 
         const auto snapshots = [&root] {
             QStringList paths;
-            QDirIterator iterator(root, {QStringLiteral("*.g3draw")}, QDir::Files, QDirIterator::Subdirectories);
+            QDirIterator iterator(root, {QStringLiteral("*.g3draw"), QStringLiteral("*.graph3d")},
+                                  QDir::Files, QDirIterator::Subdirectories);
             while (iterator.hasNext()) {
                 paths.append(iterator.next());
             }
+            paths.sort();
             return paths;
+        };
+        const auto copyWithExtension = [&](const QString& extension) {
+            for (const auto& copy : snapshots()) { if (copy.endsWith(extension)) { return copy; } }
+            return QString{};
         };
         QVERIFY(snapshots().isEmpty());
         QProcess writer;
         writer.start(QCoreApplication::applicationFilePath(),
-                     {QStringLiteral("--recovery-test-child"), root, original});
+                     {QStringLiteral("--recovery-test-child"), root, original, modelPath});
         QVERIFY(writer.waitForStarted());
-        QTRY_COMPARE_WITH_TIMEOUT(snapshots().size(), 1, 9000);
-        QCOMPARE(graph3d::io::openDraft(snapshots().front()).additionalSheets.size(), 1);
+        QTRY_COMPARE_WITH_TIMEOUT(snapshots().size(), 2, 15000);
+        QCOMPARE(graph3d::io::openDraft(copyWithExtension(".g3draw")).additionalSheets.size(), 1);
+        QCOMPARE(graph3d::io::openProject(copyWithExtension(".graph3d")).objects().size(), 2);
 
         graph3d::DocumentWindow restarted(nullptr, root);
         restarted.show();
         QVERIFY(QTest::qWaitForWindowExposed(&restarted));
         auto* restored = restarted.findChild<QTabWidget*>("documentTabs");
         bool prompted = false;
+        bool onlyDrawing = true;
         auto acceptRecovery = [&] {
-            for (auto* top : QApplication::topLevelWidgets()) {
-                if (auto* prompt = qobject_cast<QMessageBox*>(top); prompt && prompt->isVisible()) {
-                    prompted = true;
-                    prompt->defaultButton()->click();
+            auto* dialog = QApplication::activeModalWidget();
+            if (dialog && dialog->objectName() == QStringLiteral("recoveryDialog")) {
+                prompted = true;
+                auto* list = dialog->findChild<QListWidget*>("recoveryCopies");
+                QVERIFY(list);
+                for (int i = 0; i < list->count(); ++i) {
+                    auto* item = list->item(i);
+                    if (onlyDrawing && item->data(Qt::UserRole).toString().endsWith(".graph3d")) {
+                        item->setCheckState(Qt::Unchecked);
+                    }
                 }
+                dialog->findChild<QPushButton*>("restoreRecoveryCopies")->click();
             }
         };
         QTimer reply;
@@ -326,20 +410,29 @@ private slots:
         writer.kill();
         QVERIFY(writer.waitForFinished());
         restarted.offerRecovery();
-        reply.stop();
         QVERIFY(prompted);
         QCOMPARE(restored->count(), 2);
         auto* recoveredDraft = qobject_cast<graph3d::DraftWindow*>(restored->currentWidget());
         QVERIFY(recoveredDraft && recoveredDraft->isWindowModified());
         QCOMPARE(recoveredDraft->findChild<QTabBar*>("draftSheetTabs")->count(), 2);
         QCOMPARE(graph3d::io::openDraft(original).additionalSheets.size(), 0);
-        QCOMPARE(snapshots().size(), 1);
+        QCOMPARE(snapshots().size(), 2);
+        onlyDrawing = false;
+        restarted.offerRecovery();
+        reply.stop();
+        QCOMPARE(restored->count(), 3);
+        auto* recoveredModel = qobject_cast<graph3d::MainWindow*>(restored->currentWidget());
+        QVERIFY(recoveredModel && recoveredModel->isWindowModified());
+        QCOMPARE(graph3d::io::openProject(modelPath).objects().size(), 1);
+        QCOMPARE(snapshots().size(), 2);
 
-        QTimer::singleShot(50, &restarted, [] {
+        QTimer closeReply;
+        connect(&closeReply, &QTimer::timeout, &restarted, [] {
             if (auto* prompt = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
-                prompt->button(QMessageBox::Discard)->click();
+                if (auto* discard = prompt->button(QMessageBox::Discard)) { discard->click(); }
             }
         });
+        closeReply.start(25);
         QVERIFY(restarted.close());
         QVERIFY(snapshots().isEmpty());
     }
@@ -357,8 +450,8 @@ private slots:
         QVERIFY(tabs && canvas);
         const auto action = [draft](const char* name) { return draft->findChild<QAction*>(name); };
         const auto click = [canvas](double x, double y) {
-            const double scale = std::min((canvas->width() - 32) / 297.0, (canvas->height() - 32) / 210.0);
-            const QPointF origin((canvas->width() - 297 * scale) / 2, (canvas->height() - 210 * scale) / 2);
+            const double scale = std::min((canvas->width() - 32) / 210.0, (canvas->height() - 32) / 297.0);
+            const QPointF origin((canvas->width() - 210 * scale) / 2, (canvas->height() - 297 * scale) / 2);
             QTest::mouseClick(canvas, Qt::LeftButton, {}, (origin + QPointF(x, y) * scale).toPoint());
         };
         action("draftLine")->trigger();
@@ -405,8 +498,8 @@ private slots:
 
     void russianInterfacePreference()
     {
-        QVERIFY(!graph3d::russianLanguagePreferred());
-        QVERIFY(!graph3d::russianInterface());
+        QCOMPARE(graph3d::preferredLanguage(), QStringLiteral("en"));
+        QCOMPARE(graph3d::currentLanguage(), QStringLiteral("en"));
         const auto dismissNotice = [] {
             QTimer::singleShot(0, [] {
                 if (auto* notice = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
@@ -424,12 +517,12 @@ private slots:
             QVERIFY(englishChoice->isChecked());
             dismissNotice();
             russianChoice->trigger();
-            QVERIFY(graph3d::russianLanguagePreferred());
+            QCOMPARE(graph3d::preferredLanguage(), QStringLiteral("ru"));
             QCOMPARE(button->text(), QStringLiteral("New drawing"));
         }
         {
-            const graph3d::InterfaceLanguage language(graph3d::russianLanguagePreferred());
-            QVERIFY(graph3d::russianInterface());
+            const graph3d::InterfaceLanguage language(graph3d::preferredLanguage());
+            QCOMPARE(graph3d::currentLanguage(), QStringLiteral("ru"));
             graph3d::MainWindow russian;
             auto* button = russian.findChild<QPushButton*>("startNewDrawing");
             QVERIFY(button);
@@ -451,11 +544,47 @@ private slots:
             QVERIFY(englishChoice);
             dismissNotice();
             englishChoice->trigger();
-            QVERIFY(!graph3d::russianLanguagePreferred());
+            QCOMPARE(graph3d::preferredLanguage(), QStringLiteral("en"));
         }
-        QVERIFY(!graph3d::russianInterface());
+        QCOMPARE(graph3d::currentLanguage(), QStringLiteral("en"));
         graph3d::MainWindow restored;
         QCOMPARE(restored.findChild<QPushButton*>("startNewDrawing")->text(), QStringLiteral("New drawing"));
+    }
+
+    void germanAndSpanishInterface()
+    {
+        using namespace graph3d;
+        for (const auto* code : {"de", "es"}) {
+            const bool german = QLatin1String(code) == QLatin1String("de");
+            {
+                DocumentWindow home;
+                auto* choice = home.findChild<QAction*>(german ? "languageGerman" : "languageSpanish");
+                QVERIFY(choice);
+                QTimer::singleShot(0, &home, [] {
+                    if (auto* message = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+                        message->accept();
+                    }
+                });
+                choice->trigger();
+                QCOMPARE(preferredLanguage(), QString::fromLatin1(code));
+                QCOMPARE(currentLanguage(), QStringLiteral("en"));
+            }
+            {
+                const InterfaceLanguage language(preferredLanguage());
+                QCOMPARE(currentLanguage(), QString::fromLatin1(code));
+                DocumentWindow home;
+                auto* button = home.findChild<QPushButton*>("startNewDrawing");
+                QCOMPARE(button->text(), german ? QStringLiteral("Neue Zeichnung") : QStringLiteral("Nuevo dibujo"));
+                button->click();
+                auto* editor = qobject_cast<DraftWindow*>(home.findChild<QTabWidget*>("documentTabs")->currentWidget());
+                QVERIFY(editor);
+                const auto* openSettings = editor->findChild<QAction*>("draftSheetSettings");
+                QCOMPARE(openSettings->text(), german ? QStringLiteral("Format und Schriftfeld…")
+                                                     : QStringLiteral("Formato y cajetín…"));
+                QCOMPARE(QCoreApplication::translate("Test", "Graph3D fallback probe"), QStringLiteral("Graph3D fallback probe"));
+            }
+        }
+        setPreferredLanguage(QStringLiteral("en"));
     }
 
     void startPageWorkflow()
@@ -535,6 +664,62 @@ private slots:
         QCOMPARE(saved->accessibleName(), QStringLiteral("welcome-project.graph3d"));
     }
 
+    void drawingFontWorkflow()
+    {
+        using namespace graph3d;
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto path = directory.filePath("fonts.g3draw");
+        drawing::Draft initial;
+        initial.items.push_back({drawing::DraftKind::Text, {45, 50}, {}, {}, QStringLiteral("Drawing font")});
+        io::saveDraft(path, initial);
+        DocumentWindow home(nullptr, directory.filePath("recovery"));
+        home.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&home));
+        QVERIFY(home.openDocument(path));
+        auto* editor = qobject_cast<DraftWindow*>(home.findChild<QTabWidget*>("documentTabs")->currentWidget());
+        QVERIFY(editor);
+        auto* canvas = editor->findChild<DraftCanvas*>("draftCanvas");
+        const auto action = [editor](const char* name) { return editor->findChild<QAction*>(name); };
+
+        QTimer::singleShot(0, editor, [] {
+            auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            QVERIFY(dialog);
+            auto* font = dialog->findChild<QComboBox*>("draftSheetFont");
+            QVERIFY(font);
+            font->setCurrentIndex(font->findData(static_cast<int>(drawing::DrawingFont::Serif)));
+            dialog->accept();
+        });
+        action("draftSheetSettings")->trigger();
+        const auto bounds = drawing::draftItemBounds(initial.items.front(), drawing::DrawingFont::Serif);
+        const auto scale = std::min((canvas->width() - 32) / 297.0, (canvas->height() - 32) / 210.0);
+        const QPointF origin((canvas->width() - 297 * scale) / 2, (canvas->height() - 210 * scale) / 2);
+        QTest::mouseClick(canvas, Qt::LeftButton, {}, (origin + bounds.center() * scale).toPoint());
+        QVERIFY(action("draftItemProperties")->isEnabled());
+        QTimer::singleShot(0, editor, [] {
+            auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            QVERIFY(dialog);
+            auto* font = dialog->findChild<QComboBox*>("draftNoteFont");
+            QVERIFY(font);
+            font->setCurrentIndex(font->findData(static_cast<int>(drawing::DrawingFont::Mono)));
+            dialog->findChild<QSpinBox*>("draftNoteSize")->setValue(8);
+            dialog->findChild<QCheckBox*>("draftNoteBold")->setChecked(true);
+            dialog->findChild<QCheckBox*>("draftNoteItalic")->setChecked(true);
+            dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
+        });
+        action("draftItemProperties")->trigger();
+        action("saveDraft")->trigger();
+        auto saved = io::openDraft(path);
+        QCOMPARE(saved.paper.font, drawing::DrawingFont::Serif);
+        const drawing::NoteLettering expected{drawing::DrawingFont::Mono, 8, true, true};
+        QVERIFY(saved.items.front().lettering == expected);
+        action("undoDraft")->trigger();
+        action("saveDraft")->trigger();
+        saved = io::openDraft(path);
+        QVERIFY(saved.items.front().lettering == drawing::NoteLettering{});
+        QVERIFY(home.close());
+    }
+
     void standaloneDrawingWorkflow()
     {
         QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
@@ -555,8 +740,8 @@ private slots:
         QVERIFY(!main.findChild<graph3d::Viewport*>()->isVisible());
         const auto action = [window](const char* name) { return window->findChild<QAction*>(name); };
         const auto click = [canvas](double x, double y) {
-            const double scale = std::min((canvas->width() - 32) / 297.0, (canvas->height() - 32) / 210.0);
-            const QPointF origin((canvas->width() - 297 * scale) / 2, (canvas->height() - 210 * scale) / 2);
+            const double scale = std::min((canvas->width() - 32) / 210.0, (canvas->height() - 32) / 297.0);
+            const QPointF origin((canvas->width() - 210 * scale) / 2, (canvas->height() - 297 * scale) / 2);
             QTest::mouseClick(canvas, Qt::LeftButton, {}, (origin + QPointF(x, y) * scale).toPoint());
         };
         action("draftRect")->trigger();
@@ -592,6 +777,7 @@ private slots:
             if (auto* sheet = qobject_cast<QDialog*>(QApplication::activeModalWidget())) {
                 sheet->findChild<QLineEdit*>("draftTitle")->setText(QStringLiteral("Пластина"));
                 sheet->findChild<QComboBox*>("draftPaper")->setCurrentIndex(1);
+                sheet->findChild<QComboBox*>("draftOrientation")->setCurrentIndex(0);
                 sheet->accept();
             }
         });
@@ -612,16 +798,17 @@ private slots:
         QVERIFY(native.open(QIODevice::ReadOnly));
         const auto contents = QJsonDocument::fromJson(native.readAll()).object();
         native.close();
-        const auto items = contents.value("items").toArray();
+        const auto sheet = contents.value("sheets").toArray().at(0).toObject();
+        const auto items = sheet.value("items").toArray();
         QCOMPARE(items.size(), 3);
         const auto line = items.at(2).toObject();
         QCOMPARE(line.value("type").toString(), QStringLiteral("line"));
         const auto endpoint = line.value("b").toArray();
         QVERIFY(std::abs(endpoint.at(0).toDouble() - (60 + 25 * std::cos(std::numbers::pi / 6))) < 1.e-9);
         QVERIFY(std::abs(endpoint.at(1).toDouble() - 117.5) < 1.e-9);
-        QCOMPARE(contents.value("title").toString(), QStringLiteral("Пластина"));
-        QCOMPARE(contents.value("paper").toString(), QStringLiteral("A3"));
-        QCOMPARE(contents.value("version").toInt(), 2);
+        QCOMPARE(sheet.value("title").toString(), QStringLiteral("Пластина"));
+        QCOMPARE(sheet.value("paper").toString(), QStringLiteral("A3"));
+        QCOMPARE(contents.value("version").toInt(), 13);
         const auto rectangle = items.at(0).toObject();
         const auto dimension = items.at(1).toObject();
         QCOMPARE(dimension.value("anchorA").toObject().value("item"), rectangle.value("id"));
@@ -662,8 +849,8 @@ private slots:
             return result;
         };
         const auto detached = readSaved();
-        QCOMPARE(detached.value("version").toInt(), 1);
-        const auto fixed = detached.value("items").toArray().at(0).toObject();
+        QCOMPARE(detached.value("version").toInt(), 13);
+        const auto fixed = detached.value("sheets").toArray().at(0).toObject().value("items").toArray().at(0).toObject();
         QCOMPARE(fixed.value("type").toString(), QStringLiteral("horizontal"));
         QCOMPARE(fixed.value("b").toArray().at(0).toDouble(), 180.0);
         QVERIFY(!fixed.contains("anchorB"));
@@ -671,13 +858,14 @@ private slots:
         action("undoDraft")->trigger();
         action("saveDraft")->trigger();
         const auto reattached = readSaved();
-        QCOMPARE(reattached.value("version").toInt(), 2);
-        QCOMPARE(reattached.value("items").toArray().at(1).toObject().value("anchorB"), dimension.value("anchorB"));
+        QCOMPARE(reattached.value("version").toInt(), 13);
+        QCOMPARE(reattached.value("sheets").toArray().at(0).toObject().value("items").toArray().at(1).toObject().value("anchorB"), dimension.value("anchorB"));
         action("redoDraft")->trigger();
         action("undoDraft")->trigger();
         QVERIFY(!window->isWindowModified());
         const auto pdfPath = folder.filePath("plate.pdf");
         selectFile(pdfPath);
+        allowDraftPdfExport(window);
         action("exportDraftPdf")->trigger();
         QFile pdf(pdfPath);
         QVERIFY(pdf.open(QIODevice::ReadOnly));
@@ -706,9 +894,17 @@ private slots:
         auto* canvas = draft->findChild<QWidget*>("draftCanvas");
         QVERIFY(canvas);
         const auto action = [draft](const char* name) { return draft->findChild<QAction*>(name); };
+        QTimer::singleShot(0, draft, [] {
+            auto* form = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            QVERIFY(form);
+            form->findChild<QComboBox*>("draftPaper")->setCurrentIndex(1);
+            form->findChild<QComboBox*>("draftOrientation")->setCurrentIndex(0);
+            form->accept();
+        });
+        action("draftSheetSettings")->trigger();
         const auto paperPoint = [canvas](QPointF point) {
-            const double scale = std::min((canvas->width() - 32) / 297.0, (canvas->height() - 32) / 210.0);
-            const QPointF origin((canvas->width() - 297 * scale) / 2, (canvas->height() - 210 * scale) / 2);
+            const double scale = std::min((canvas->width() - 32) / 420.0, (canvas->height() - 32) / 297.0);
+            const QPointF origin((canvas->width() - 420 * scale) / 2, (canvas->height() - 297 * scale) / 2);
             return (origin + point * scale).toPoint();
         };
         const auto click = [&](double x, double y) {
@@ -799,7 +995,7 @@ private slots:
         QVERIFY(file.open(QIODevice::ReadOnly));
         const auto root = QJsonDocument::fromJson(file.readAll()).object();
         file.close();
-        QCOMPARE(root.value("version").toInt(), 7);
+        QCOMPARE(root.value("version").toInt(), 13);
         const auto sheet = root.value("sheets").toArray().at(0).toObject();
         const auto items = sheet.value("items").toArray();
         QCOMPARE(items.size(), 13);
@@ -880,12 +1076,12 @@ private slots:
         action("placeAssemblyPosition")->trigger();
         auto* canvas = drawing->findChild<QWidget*>("draftCanvas");
         const auto click = [canvas](QPointF point) {
-            const double scale = std::min((canvas->width() - 32) / 297.0, (canvas->height() - 32) / 210.0);
-            const QPointF origin((canvas->width() - 297 * scale) / 2, (canvas->height() - 210 * scale) / 2);
+            const double scale = std::min((canvas->width() - 32) / 210.0, (canvas->height() - 32) / 297.0);
+            const QPointF origin((canvas->width() - 210 * scale) / 2, (canvas->height() - 297 * scale) / 2);
             QTest::mouseClick(canvas, Qt::LeftButton, {}, (origin + point * scale).toPoint());
         };
-        click({194, 51});
-        click({160, 38});
+        click({130, 68});
+        click({115, 55});
         pathDialog(draftPath, false);
         action("saveDraft")->trigger();
         auto saved = io::openDraft(draftPath);
@@ -951,8 +1147,8 @@ private slots:
                 note->accept();
             }
         });
-        const double scale = std::min((canvas->width() - 32) / 297.0, (canvas->height() - 32) / 210.0);
-        const QPointF origin((canvas->width() - 297 * scale) / 2, (canvas->height() - 210 * scale) / 2);
+        const double scale = std::min((canvas->width() - 32) / 210.0, (canvas->height() - 32) / 297.0);
+        const QPointF origin((canvas->width() - 210 * scale) / 2, (canvas->height() - 297 * scale) / 2);
         QTest::mouseClick(canvas, Qt::LeftButton, {}, (origin + QPointF(35, 156) * scale).toPoint());
 
         chooseFile(modelPath, true);
@@ -962,7 +1158,7 @@ private slots:
         QVERIFY(status->text().contains(QStringLiteral("body #3")));
         QTimer::singleShot(0, [] {
             if (auto* settings = qobject_cast<QDialog*>(QApplication::activeModalWidget())) {
-                settings->findChild<QDoubleSpinBox*>("linkedViewX0")->setValue(199.5);
+                settings->findChild<QDoubleSpinBox*>("linkedViewX0")->setValue(144.5);
                 settings->findChild<QDoubleSpinBox*>("linkedViewScale0")->setValue(0.75);
                 settings->findChild<QComboBox*>("linkedSectionPlane")->setCurrentIndex(1);
                 settings->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
@@ -973,21 +1169,29 @@ private slots:
         });
         action("linkedViewsSettings")->trigger();
         action("placeSectionLine")->trigger();
-        const double pickScale = std::min((canvas->width() - 32) / 297.0, (canvas->height() - 32) / 210.0);
-        const QPointF pickOrigin((canvas->width() - 297 * pickScale) / 2, (canvas->height() - 210 * pickScale) / 2);
-        QTest::mouseClick(canvas, Qt::LeftButton, {}, (pickOrigin + QPointF(211, 122) * pickScale).toPoint());
+        const double pickScale = std::min((canvas->width() - 32) / 210.0, (canvas->height() - 32) / 297.0);
+        const QPointF pickOrigin((canvas->width() - 210 * pickScale) / 2, (canvas->height() - 297 * pickScale) / 2);
+        const auto cutClick = (pickOrigin + QPointF(155, 165) * pickScale).toPoint();
+        QTest::mouseClick(canvas, Qt::LeftButton, {}, cutClick);
         chooseFile(drawingPath);
         action("saveDraft")->trigger();
         const auto readSaved = [&] {
             QFile saved(drawingPath);
-            return saved.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(saved.readAll()).object() : QJsonObject{};
+            return saved.open(QIODevice::ReadOnly)
+                ? QJsonDocument::fromJson(saved.readAll()).object().value("sheets").toArray().at(0).toObject()
+                : QJsonObject{};
         };
         const auto saved = readSaved();
         const auto before = saved.value("modelViews").toObject();
-        QCOMPARE(saved.value("version").toInt(), 3);
+        QCOMPARE(saved.value("font").toString(), QStringLiteral("graph3d-technical"));
         QCOMPARE(before.value("body").toInt(), hole);
         QCOMPARE(before.value("section").toObject().value("plane").toString(), QStringLiteral("XZ"));
-        QVERIFY(std::abs(before.value("section").toObject().value("offset").toDouble() - 8) < .5);
+        const auto topPlacement = before.value("layout").toArray().at(2).toObject();
+        const auto centerY = topPlacement.value("center").toArray().at(1).toDouble();
+        const auto topScale = topPlacement.value("scale").toDouble();
+        QVERIFY(topScale > 0);
+        const auto expectedOffset = (centerY - (cutClick.y() - pickOrigin.y()) / pickScale) / topScale;
+        QVERIFY(std::abs(before.value("section").toObject().value("offset").toDouble() - expectedOffset) < .001);
         const auto hasRadius = [](const QJsonObject& views, double radius) {
             const auto circles = views.value("top").toObject().value("circles").toArray();
             return std::ranges::any_of(circles, [radius](const auto& circle) {
@@ -1032,6 +1236,7 @@ private slots:
         QVERIFY(status->text().contains(QStringLiteral("stale views")));
         QVERIFY(action("exportDraftPdf")->isEnabled());
         chooseFile(pdfPath);
+        allowDraftPdfExport(draft);
         action("exportDraftPdf")->trigger();
         QFile pdf(pdfPath);
         QVERIFY(pdf.open(QIODevice::ReadOnly) && pdf.read(5) == "%PDF-");
@@ -1612,8 +1817,11 @@ private slots:
             auto* save = dialog->findChild<QPushButton*>("drawingSavePdf");
             auto* plane = dialog->findChild<QComboBox*>("drawingSectionPlane");
             auto* offset = dialog->findChild<QDoubleSpinBox*>("drawingSectionOffset");
+            const auto* eskd = dialog->findChild<QCheckBox*>("previewDrawingEskd");
+            const auto* font = dialog->findChild<QComboBox*>("previewDrawingFont");
             sawDrawing = dialog->objectName() == "drawingDialog" && title && canvas && dimensions
-                && plane && offset && save;
+                && plane && offset && save && eskd && eskd->isChecked() && font
+                && font->currentData().toInt() == static_cast<int>(graph3d::drawing::DrawingFont::Technical);
             if (sawDrawing) {
                 title->setText(QStringLiteral("Куб"));
                 const auto before = canvas->grab().toImage();
@@ -2552,7 +2760,7 @@ int main(int argc, char** argv)
     }
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
     const auto args = app.arguments();
-    if (args.size() == 4 && args.at(1) == QStringLiteral("--recovery-test-child")) {
+    if (args.size() == 5 && args.at(1) == QStringLiteral("--recovery-test-child")) {
         graph3d::DocumentWindow window(nullptr, args.at(2));
         window.show();
         if (!window.openDocument(args.at(3))) {
@@ -2560,6 +2768,10 @@ int main(int argc, char** argv)
         }
         auto* tabs = window.findChild<QTabWidget*>("documentTabs");
         tabs->currentWidget()->findChild<QAction*>("addDraftSheet")->trigger();
+        if (!window.openDocument(args.at(4))) { return 2; }
+        auto* cube = tabs->currentWidget()->findChild<QAction*>("createCube");
+        if (!cube) { return 2; }
+        cube->trigger();
         return app.exec();
     }
     ViewportTest tests;

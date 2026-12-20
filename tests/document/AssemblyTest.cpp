@@ -354,6 +354,21 @@ void screwDrive(const QDir& folder)
     const auto bearingAxis = findSurface(model.find(bearing)->shape, Cylinder, 4.5);
     const auto screwAxis = findSurface(model.find(screw)->shape, Cylinder, 4);
     const auto carriageAxis = findSurface(model.find(carriage)->shape, Cylinder, 4.25);
+    {
+        auto fixedOffset = model;
+        const doc::Assembly axial{{{bearing, {}, true}, {screw, {0, {8, 2, 0}, {}}}},
+            {{2, 1, screwAxis, bearingAxis, false, AxialDistance, 18}}};
+        const auto pose = fixedOffset.assemblySolution(axial);
+        check(pose.error.empty() && pose.components[1].translations == 0 && pose.components[1].rotations == 1
+            && closeTo(pose.components[1].transform.TranslationPart().Z(), bearingAxis.direction[2] * 18),
+            "Axial distance did not constrain offset while leaving spin free");
+        const auto id = fixedOffset.addAssembly(axial);
+        const auto file = folder.filePath("axial-distance.graph3d");
+        io::saveProject(file, fixedOffset);
+        const auto reopened = io::openProject(file);
+        check(std::get<doc::Assembly>(reopened.find(id)->parameters).mates == axial.mates,
+            "Axial distance did not survive project save and reopen");
+    }
     doc::Assembly setup{{{bearing, {}, true}, {screw, {}}, {carriage, {}}, {stop, {0, {5, 0, 27}, {}}, true}},
         {{2, 1, screwAxis, bearingAxis, false},
          {2, 1, findSurface(model.find(screw)->shape, Plane, -1), findSurface(model.find(bearing)->shape, Plane, -1), false},

@@ -171,13 +171,13 @@ QPointF positionOrigin(const ModelViews& model, const SpecificationRow& row, int
     return placement.center + row.instances[instance][view] * placement.scale;
 }
 
-void paintPositionCallouts(QPainter& p, const ModelViews& model)
+void paintPositionCallouts(QPainter& p, const ModelViews& model, DrawingFont family)
 {
     if (!model.assembly) {
         return;
     }
     p.save();
-    p.setFont(font(4));
+    p.setFont(drawingLettering(family, 4));
     p.setPen(QPen(Qt::black, .22));
     for (const auto& marker : model.assembly->callouts) {
         const auto row = std::ranges::find(model.assembly->rows, marker.position, &SpecificationRow::position);

@@ -31,7 +31,7 @@ using namespace drawing;
 QString drawingFile(QWidget* parent, const QString& title, const QString& filter, const char* suffix, bool save)
 {
     QFileDialog dialog(parent, title, {}, filter);
-    dialog.setOption(QFileDialog::DontUseNativeDialog, darkThemeEnabled() || russianInterface());
+    dialog.setOption(QFileDialog::DontUseNativeDialog, darkThemeEnabled() || translatedInterface());
     dialog.setAcceptMode(save ? QFileDialog::AcceptSave : QFileDialog::AcceptOpen);
     dialog.setFileMode(save ? QFileDialog::AnyFile : QFileDialog::ExistingFile);
     if (save) {
@@ -228,7 +228,10 @@ void DraftWindow::saveFragment()
         piece.anchorC.reset();
         piece.hatchBoundaries.clear();
         piece.layer = 0;
-        bounds |= draftItemBounds(piece);
+        if (piece.kind == DraftKind::Text && piece.lettering.font == DrawingFont::Default) {
+            piece.lettering.font = draft_.paper.font;
+        }
+        bounds |= draftItemBounds(piece, draft_.paper.font);
         result.items.push_back(std::move(piece));
     }
     if (result.items.empty() || result.items.size() > 1024) {

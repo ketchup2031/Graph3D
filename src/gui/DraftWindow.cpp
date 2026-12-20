@@ -24,12 +24,15 @@
 #include <QFileSystemWatcher>
 #include <QFormLayout>
 #include <QGridLayout>
+#include <QHBoxLayout>
 #include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QStatusBar>
+#include <QSpinBox>
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QTabBar>
@@ -61,11 +64,26 @@ private:
     std::function<void()> redo_, undo_;
 };
 
+QComboBox* drawingFontPicker(QWidget* parent, drawing::DrawingFont selected, const QString& defaultLabel)
+{
+    using drawing::DrawingFont;
+    auto* picker = new QComboBox(parent);
+    picker->addItem(defaultLabel, static_cast<int>(DrawingFont::Default));
+    for (const auto family : {DrawingFont::Technical, DrawingFont::Sans, DrawingFont::Serif, DrawingFont::Mono}) {
+        picker->addItem(family == DrawingFont::Technical ? QObject::tr("Technical lettering (type B, 75°)")
+                                                       : drawing::drawingFontName(family), static_cast<int>(family));
+        picker->setItemData(picker->count() - 1, drawing::drawingLettering(family, 14), Qt::FontRole);
+    }
+    picker->setCurrentIndex(picker->findData(static_cast<int>(selected)));
+    return picker;
+}
+
 QString describeCadLosses(const QMap<QString,int>& losses)
 {
     QStringList counts;
     for (auto it = losses.cbegin(); it != losses.cend(); ++it) {
-        counts.append(QStringLiteral("%1 (%2)").arg(it.key()).arg(it.value()));
+        const auto key = it.key().toUtf8();
+        counts.append(QStringLiteral("%1 (%2)").arg(localizedDiagnostic(key.constData())).arg(it.value()));
     }
     return counts.join(QStringLiteral(", "));
 }
@@ -74,7 +92,7 @@ QString chooseSavePath(QWidget* parent, const QString& title, const QString& pat
                        const QString& filter, const QString& suffix)
 {
     QFileDialog dialog(parent, title, path, filter);
-    dialog.setOption(QFileDialog::DontUseNativeDialog, darkThemeEnabled() || russianInterface());
+    dialog.setOption(QFileDialog::DontUseNativeDialog, darkThemeEnabled() || translatedInterface());
     dialog.setAcceptMode(QFileDialog::AcceptSave);
     dialog.setDefaultSuffix(suffix);
     if (dialog.exec() != QDialog::Accepted || dialog.selectedFiles().isEmpty()) {
@@ -91,7 +109,8 @@ QString chooseSavePath(QWidget* parent, const QString& title, const QString& pat
 }  // namespace
 
 DraftWindow::DraftWindow(QWidget* parent, DocumentWindow* host)
-    : QMainWindow(parent, host ? Qt::Widget : Qt::Window), host_(host), sourceWatch_(new QFileSystemWatcher(this)),
+    : QMainWindow(parent, host ? Qt::Widget : Qt::Window), host_(host), draft_(drawing::newEskdDrawing()),
+      sourceWatch_(new QFileSystemWatcher(this)),
       modelStatus_(new QLabel(this))
 {
     setObjectName(QStringLiteral("draftWindow"));
@@ -193,6 +212,8 @@ DraftWindow::DraftWindow(QWidget* parent, DocumentWindow* host)
     auto* sheet = menuBar()->addMenu(tr("&Sheet"));
     auto* settings = sheet->addAction(tr("Format and title block…"), this, &DraftWindow::editSheet);
     settings->setObjectName(QStringLiteral("draftSheetSettings"));
+    sheet->addAction(tr("Check before release…"), this, &DraftWindow::checkForRelease)
+        ->setObjectName(QStringLiteral("checkDraftRelease"));
     sheet->addAction(tr("Add sheet"), this, [this] { changeSheetCount(true); })->setObjectName(QStringLiteral("addDraftSheet"));
     sheet->addAction(tr("Remove sheet"), this, [this] { changeSheetCount(false); })->setObjectName(QStringLiteral("removeDraftSheet"));
     sheet->addAction(tr("Technical requirements…"), this, [this] {
@@ -266,6 +287,9 @@ DraftWindow::DraftWindow(QWidget* parent, DocumentWindow* host)
     layout->addWidget(modelStatus_);
     connect(sourceWatch_, &QFileSystemWatcher::fileChanged, this, [this] { updateModelStatus(); });
     updateModelStatus();
+
+    auto* settingsMenu = menuBar()->addMenu(tr("&Settings"));
+    addLanguageChoices(*settingsMenu->addMenu(tr("Language")), *this);
 
     auto* bar = addToolBar(tr("Drawing tools"));
     bar->setMovable(false);
@@ -584,7 +608,7 @@ void DraftWindow::changeSheetCount(bool add)
     const int previous = activeSheet_;
     drawing::Draft sheet;
     if (add) {
-        sheet.a3 = draft_.a3;
+        sheet.format = draft_.format;
         sheet.title = draft_.title;
         sheet.number = draft_.number;
         sheet.author = draft_.author;
@@ -735,7 +759,7 @@ bool DraftWindow::newDrawing()
     if (!confirmSave()) {
         return false;
     }
-    replaceDrawing({});
+    replaceDrawing(drawing::newEskdDrawing());
     return true;
 }
 
@@ -765,7 +789,7 @@ void DraftWindow::browseDrawing()
         return;
     }
     const auto path = QFileDialog::getOpenFileName(this, tr("Open drawing"), path_, tr("Graph3D drawings (*.g3draw)"),
-        nullptr, (darkThemeEnabled() || russianInterface()) ? QFileDialog::DontUseNativeDialog : QFileDialog::Options{});
+        nullptr, (darkThemeEnabled() || translatedInterface()) ? QFileDialog::DontUseNativeDialog : QFileDialog::Options{});
     if (!path.isEmpty()) {
         openDrawing(path);
     }
@@ -798,7 +822,7 @@ bool DraftWindow::saveDrawing(bool saveAs)
 void DraftWindow::browseDxf()
 {
     const auto path = QFileDialog::getOpenFileName(this, tr("Import DXF or DWG"), path_, tr("CAD drawings (*.dxf *.dwg)"),
-        nullptr, (darkThemeEnabled() || russianInterface()) ? QFileDialog::DontUseNativeDialog : QFileDialog::Options{});
+        nullptr, (darkThemeEnabled() || translatedInterface()) ? QFileDialog::DontUseNativeDialog : QFileDialog::Options{});
     if (!path.isEmpty()) {
         if (host_) {
             host_->openDocument(path);
@@ -860,6 +884,79 @@ void DraftWindow::exportCad(bool allSheets, bool dwg)
     }
 }
 
+QStringList DraftWindow::releaseIssues(const drawing::Draft& draft) const
+{
+    const int count = static_cast<int>(draft.additionalSheets.size()) + 1;
+    QStringList result;
+    const auto issues = drawing::checkDraft(draft);
+    QHash<QString, QString> digests;
+    for (int i = 0; i < count; ++i) {
+        const auto append = [&](const QString& text) { result << tr("Sheet %1: %2").arg(i + 1).arg(text); };
+        for (const auto& issue : issues) {
+            if (issue.sheet != i + 1) { continue; }
+            using enum drawing::DraftIssueKind;
+            switch (issue.kind) {
+            case EmptyTitle: append(tr("The drawing name is missing.")); break;
+            case EmptyDesignation: append(tr("The drawing designation is missing.")); break;
+            case EmptyAuthor: append(tr("The author field is empty.")); break;
+            case LostDimensions: append(tr("Dimensions with lost references: %1.").arg(issue.count)); break;
+            case LostHatches: append(tr("Hatches with lost boundaries: %1.").arg(issue.count)); break;
+            case OutsideFrame: append(tr("Drawing items outside the frame: %1.").arg(issue.count)); break;
+            case OverTitleBlock: append(tr("Drawing items overlapping the title block: %1.").arg(issue.count)); break;
+            case OutsideViews: append(tr("Model views outside the frame: %1.").arg(issue.count)); break;
+            case CoveredViews: append(tr("Model views overlapping the title block: %1.").arg(issue.count)); break;
+            case RequirementsOverflow: append(tr("Technical requirements do not fit on the drawing sheet.")); break;
+            }
+        }
+        const auto& sheet = i == 0 ? draft : draft.additionalSheets[i - 1];
+        if (sheet.modelViews) {
+            const auto& model = *sheet.modelViews;
+            const auto& source = model.sourcePath;
+            if (!digests.contains(source)) {
+                QString digest;
+                try { digest = QString::fromLatin1(io::currentModelDigest(source).toHex()); }
+                catch (const std::exception&) {}
+                digests.insert(source, digest);
+            }
+            const auto& digest = digests[source];
+            if (digest.isEmpty()) {
+                append(tr("Model source is unavailable. PDF will use saved views: %1").arg(QDir::toNativeSeparators(source)));
+            } else if (digest != QString::fromLatin1(model.sourceDigest.toHex())) {
+                append(tr("Model changed since the last update. Refresh the views before release."));
+            }
+            if (!model.specificationPath.isEmpty() && !QFileInfo(model.specificationPath).isFile()) {
+                append(tr("Linked specification is unavailable: %1").arg(QDir::toNativeSeparators(model.specificationPath)));
+            }
+        }
+        if (sheet.flatPattern && !QFileInfo(sheet.flatPattern->sourcePath).isFile()) {
+            append(tr("The flat pattern source is unavailable: %1").arg(QDir::toNativeSeparators(sheet.flatPattern->sourcePath)));
+        }
+    }
+    return result;
+}
+
+void DraftWindow::checkForRelease()
+{
+    const auto issues = releaseIssues(wholeDrawing());
+    if (issues.isEmpty()) {
+        QMessageBox::information(this, tr("Drawing release check"), tr("No issues found in the drawing release check."));
+        return;
+    }
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Drawing release check"));
+    dialog.resize(640, 350);
+    auto* layout = new QVBoxLayout(&dialog);
+    auto* list = new QListWidget(&dialog);
+    list->addItems(issues);
+    list->setWordWrap(true);
+    list->setTextElideMode(Qt::ElideNone);
+    layout->addWidget(list);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
+    layout->addWidget(buttons);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    dialog.exec();
+}
+
 void DraftWindow::exportPdf()
 {
     const auto path = chooseSavePath(this, tr("Export drawing PDF"), {}, tr("PDF files (*.pdf)"), QStringLiteral("pdf"));
@@ -867,7 +964,21 @@ void DraftWindow::exportPdf()
         return;
     }
     try {
-        drawing::exportDraftPdf(path, wholeDrawing());
+        const auto draft = wholeDrawing();
+        const auto issues = releaseIssues(draft);
+        if (!issues.isEmpty()) {
+            QMessageBox report(QMessageBox::Warning, tr("Drawing release check"),
+                tr("The drawing has issues. Review the details before exporting."), QMessageBox::NoButton, this);
+            report.setObjectName(QStringLiteral("draftReleaseWarning"));
+            report.setDetailedText(issues.join(u'\n'));
+            auto* proceed = report.addButton(tr("Export anyway"), QMessageBox::AcceptRole);
+            proceed->setObjectName(QStringLiteral("exportDespiteDraftIssues"));
+            report.addButton(QMessageBox::Cancel);
+            report.setDefaultButton(QMessageBox::Cancel);
+            report.exec();
+            if (report.clickedButton() != proceed) { return; }
+        }
+        drawing::exportDraftPdf(path, draft);
         statusBar()->showMessage(tr("Exported %1").arg(QFileInfo(path).fileName()));
     } catch (const std::exception& error) {
         QMessageBox::warning(this, tr("Export drawing PDF"), localizedDiagnostic(error.what()));
@@ -879,7 +990,7 @@ void DraftWindow::chooseModel()
     const auto* current = draft_.modelViews ? &*draft_.modelViews : nullptr;
     const auto path = QFileDialog::getOpenFileName(this, tr("Select the source model"),
         current ? current->sourcePath : path_, tr("Graph3D projects (*.graph3d)"), nullptr,
-        darkThemeEnabled() || russianInterface() ? QFileDialog::DontUseNativeDialog : QFileDialog::Options{});
+        darkThemeEnabled() || translatedInterface() ? QFileDialog::DontUseNativeDialog : QFileDialog::Options{});
     if (path.isEmpty()) {
         return;
     }
@@ -1435,6 +1546,10 @@ void DraftWindow::editSelected()
     std::optional<CoordinateFields> b, label, third;
     QLineEdit* text = nullptr;
     QCheckBox* weldReverse = nullptr;
+    QComboBox* noteFamily = nullptr;
+    QSpinBox* noteSize = nullptr;
+    QCheckBox* bold = nullptr;
+    QCheckBox* italic = nullptr;
     if (item.kind == DraftKind::Weld) {
         weldReverse = new QCheckBox(tr("Weld notation below the shelf"), &dialog);
         weldReverse->setObjectName(QStringLiteral("weldReverse"));
@@ -1447,6 +1562,27 @@ void DraftWindow::editSelected()
         form->addRow(tr("Text"), text);
     } else if (item.kind != DraftKind::Fragment) {
         b = pair(tr("Second point X"), tr("Second point Y"), measured.b, item.anchorB.has_value());
+    }
+    if (item.kind == DraftKind::Text) {
+        noteFamily = drawingFontPicker(&dialog, item.lettering.font, tr("Use sheet font"));
+        noteFamily->setObjectName(QStringLiteral("draftNoteFont"));
+        form->addRow(tr("Font"), noteFamily);
+        noteSize = new QSpinBox(&dialog);
+        noteSize->setObjectName(QStringLiteral("draftNoteSize"));
+        noteSize->setRange(2, 20);
+        noteSize->setSuffix(tr(" mm"));
+        noteSize->setValue(item.lettering.size);
+        form->addRow(tr("Text size"), noteSize);
+        bold = new QCheckBox(tr("Bold"), &dialog);
+        bold->setObjectName(QStringLiteral("draftNoteBold"));
+        bold->setChecked(item.lettering.bold);
+        italic = new QCheckBox(tr("Italic"), &dialog);
+        italic->setObjectName(QStringLiteral("draftNoteItalic"));
+        italic->setChecked(item.lettering.italic);
+        auto* styles = new QHBoxLayout;
+        styles->addWidget(bold);
+        styles->addWidget(italic);
+        form->addRow(styles);
     }
     if (drawing::isAnnotation(item.kind)) {
         label = pair(tr("Label X"), tr("Label Y"), measured.label);
@@ -1495,6 +1631,10 @@ void DraftWindow::editSelected()
         if (text) {
             item.text = text->text();
         }
+        if (noteFamily) {
+            item.lettering = {static_cast<drawing::DrawingFont>(noteFamily->currentData().toInt()),
+                              noteSize->value(), bold->isChecked(), italic->isChecked()};
+        }
         if (weldReverse) {
             item.weldReverse = weldReverse->isChecked();
         }
@@ -1520,8 +1660,16 @@ void DraftWindow::editSheet()
     auto* form = new QFormLayout(&dialog);
     auto* paper = new QComboBox(&dialog);
     paper->setObjectName(QStringLiteral("draftPaper"));
-    paper->addItems({QStringLiteral("A4"), QStringLiteral("A3")});
-    paper->setCurrentIndex(draft_.a3 ? 1 : 0);
+    using drawing::DraftFormat;
+    for (const auto format : {DraftFormat::A4, DraftFormat::A3, DraftFormat::A2, DraftFormat::A1, DraftFormat::A0}) {
+        drawing::Draft sample;
+        sample.format = format;
+        sample.paper.portrait = true;
+        const auto size = drawing::draftSize(sample);
+        paper->addItem(tr("%1 — %2 × %3 mm").arg(drawing::draftFormatName(format))
+                           .arg(size.width()).arg(size.height()), static_cast<int>(format));
+    }
+    paper->setCurrentIndex(paper->findData(static_cast<int>(draft_.format)));
     form->addRow(tr("Sheet format"), paper);
     const auto field = [&](const QString& label, const char* name, const QString& value) {
         auto* input = new QLineEdit(value, &dialog);
@@ -1535,11 +1683,15 @@ void DraftWindow::editSheet()
     orientation->addItems({tr("Landscape"), tr("Portrait")});
     orientation->setCurrentIndex(draft_.paper.portrait ? 1 : 0);
     form->addRow(tr("Orientation"), orientation);
+    auto* font = drawingFontPicker(&dialog, draft_.paper.font, tr("System default"));
+    font->setObjectName(QStringLiteral("draftSheetFont"));
+    form->addRow(tr("Drawing font"), font);
     auto* eskd = new QCheckBox(tr("ESKD title block"), &dialog);
+    eskd->setObjectName(QStringLiteral("draftEskd"));
     eskd->setChecked(draft_.paper.eskd);
     form->addRow(eskd);
     const auto requirePortrait = [=] {
-        const bool required = eskd->isChecked() && paper->currentIndex() == 0;
+        const bool required = eskd->isChecked() && paper->currentData().toInt() == static_cast<int>(DraftFormat::A4);
         if (required) {
             orientation->setCurrentIndex(1);
         }
@@ -1560,11 +1712,11 @@ void DraftWindow::editSheet()
     if (dialog.exec() != QDialog::Accepted) {
         return;
     }
-    const auto apply = [this](bool a3, const drawing::DraftPaper& paper, const QString& name,
+    const auto apply = [this](DraftFormat format, const drawing::DraftPaper& paper, const QString& name,
                               const QString& number, const QString& author) {
-        const bool resize = a3 != draft_.a3 || paper.portrait != draft_.paper.portrait;
+        const bool resize = format != draft_.format || paper.portrait != draft_.paper.portrait;
         draft_.paper = paper;
-        draft_.a3 = a3;
+        draft_.format = format;
         draft_.title = name;
         draft_.number = number;
         draft_.author = author;
@@ -1572,20 +1724,21 @@ void DraftWindow::editSheet()
             canvas_->fit();
         }
     };
-    const bool a3 = paper->currentIndex() == 1;
+    const auto format = static_cast<DraftFormat>(paper->currentData().toInt());
     auto newPaper = draft_.paper;
     newPaper.portrait = orientation->currentIndex() == 1;
     newPaper.eskd = eskd->isChecked();
+    newPaper.font = static_cast<drawing::DrawingFont>(font->currentData().toInt());
     newPaper.material = material->text();
     newPaper.organization = organization->text();
-    if (a3 != draft_.a3 || newPaper != draft_.paper || title->text() != draft_.title
+    if (format != draft_.format || newPaper != draft_.paper || title->text() != draft_.title
         || number->text() != draft_.number || author->text() != draft_.author) {
         pushSheetEdit(tr("Edit sheet"),
-            [apply, a3, newPaper, title = title->text(), number = number->text(), author = author->text()] {
-                apply(a3, newPaper, title, number, author);
+            [apply, format, newPaper, title = title->text(), number = number->text(), author = author->text()] {
+                apply(format, newPaper, title, number, author);
             },
-            [apply, a3 = draft_.a3, paper = draft_.paper, title = draft_.title, number = draft_.number, author = draft_.author] {
-                apply(a3, paper, title, number, author);
+            [apply, format = draft_.format, paper = draft_.paper, title = draft_.title, number = draft_.number, author = draft_.author] {
+                apply(format, paper, title, number, author);
             });
     }
 }

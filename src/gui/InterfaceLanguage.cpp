@@ -2,31 +2,50 @@
 
 #include "gui/UserPreferences.h"
 
+#include <QActionGroup>
 #include <QCoreApplication>
 #include <QFile>
 #include <QJsonDocument>
+#include <QMenu>
+#include <QMessageBox>
 #include <QRegularExpression>
+
+#include <algorithm>
+#include <array>
 
 namespace graph3d {
 namespace {
 
 constexpr auto languageKey = "appearance/language";
 constexpr auto languageContext = "graph3d::InterfaceLanguage";
+struct Language { const char* code; const char* label; const char* action; };
+constexpr std::array languages{
+    Language{"en", "English", "languageEnglish"},
+    Language{"ru", "Русский", "languageRussian"},
+    Language{"de", "Deutsch", "languageGerman"},
+    Language{"es", "Español", "languageSpanish"}
+};
+
+QString supportedCode(const QString& code)
+{
+    return std::ranges::any_of(languages, [&](const Language& item) { return code == QLatin1String(item.code); })
+        ? code : QStringLiteral("en");
+}
 
 }  // namespace
 
-InterfaceLanguage::InterfaceLanguage(bool russian)
+InterfaceLanguage::InterfaceLanguage(const QString& code) : code_(supportedCode(code))
 {
-    if (!russian) {
+    if (code_ == QLatin1String("en")) {
         return;
     }
 
-    QFile catalog(QStringLiteral(":/resources/translations/ru.json"));
+    QFile catalog(QStringLiteral(":/resources/translations/%1.json").arg(code_));
     if (catalog.open(QIODevice::ReadOnly)) {
-        russian_ = QJsonDocument::fromJson(catalog.readAll()).object();
+        catalog_ = QJsonDocument::fromJson(catalog.readAll()).object();
     }
     if (isEmpty()) {
-        qWarning("Could not load the Russian Graph3D catalog.");
+        qWarning("Could not load the Graph3D catalog for %s.", qPrintable(code_));
         return;
     }
     QCoreApplication::installTranslator(this);
@@ -41,7 +60,7 @@ InterfaceLanguage::~InterfaceLanguage()
 
 bool InterfaceLanguage::isEmpty() const
 {
-    return russian_.isEmpty();
+    return catalog_.isEmpty();
 }
 
 QString InterfaceLanguage::translate(const char* context, const char* sourceText, const char*, int) const
@@ -50,25 +69,56 @@ QString InterfaceLanguage::translate(const char* context, const char* sourceText
         return {};
     }
     if (qstrcmp(context, languageContext) == 0 && qstrcmp(sourceText, "en") == 0) {
-        return QStringLiteral("ru");
+        return code_;
     }
-    // Graph3D and its standard controls use the same Russian terms for identical labels.
-    return russian_.value(QString::fromUtf8(sourceText)).toString();
+    // A null string lets Qt fall back to the original English text.
+    return catalog_.value(QString::fromUtf8(sourceText)).toString();
 }
 
-bool russianLanguagePreferred()
+QString preferredLanguage()
 {
-    return userSettings().value(QLatin1String(languageKey)).toString() == QStringLiteral("ru");
+    return supportedCode(userSettings().value(QLatin1String(languageKey)).toString());
 }
 
-void setRussianLanguagePreferred(bool enabled)
+void setPreferredLanguage(const QString& code)
 {
-    userSettings().setValue(QLatin1String(languageKey), enabled ? QStringLiteral("ru") : QStringLiteral("en"));
+    userSettings().setValue(QLatin1String(languageKey), supportedCode(code));
 }
 
-bool russianInterface()
+QString currentLanguage()
 {
-    return QCoreApplication::translate(languageContext, "en") == QStringLiteral("ru");
+    return QCoreApplication::translate(languageContext, "en");
+}
+
+bool translatedInterface()
+{
+    return currentLanguage() != QLatin1String("en");
+}
+
+void addLanguageChoices(QMenu& menu, QWidget& owner)
+{
+    auto* group = new QActionGroup(&menu);
+    for (const auto& language : languages) {
+        const auto code = QString::fromLatin1(language.code);
+        auto* choice = menu.addAction(QString::fromUtf8(language.label));
+        choice->setObjectName(QString::fromLatin1(language.action));
+        choice->setCheckable(true);
+        choice->setData(code);
+        group->addAction(choice);
+        choice->setChecked(code == preferredLanguage());
+        QObject::connect(choice, &QAction::triggered, &owner, [code, &owner] {
+            if (code == preferredLanguage()) { return; }
+            setPreferredLanguage(code);
+            if (code != currentLanguage()) {
+                QMessageBox::information(&owner, QCoreApplication::translate(languageContext, "Language settings"),
+                    QCoreApplication::translate(languageContext, "Restart Graph3D to apply the language change."));
+            }
+        });
+    }
+    QObject::connect(&menu, &QMenu::aboutToShow, group, [group] {
+        const auto selected = preferredLanguage();
+        for (auto* choice : group->actions()) { choice->setChecked(choice->data().toString() == selected); }
+    });
 }
 
 QString localizedDiagnostic(const char* source)
@@ -77,7 +127,7 @@ QString localizedDiagnostic(const char* source)
         return {};
     }
     const auto translated = QCoreApplication::translate("Diagnostic", source);
-    if (!russianInterface()) {
+    if (!translatedInterface()) {
         return translated;
     }
     for (const auto* prefix : {"Cyclic variable dependency: ", "Unknown variable: "}) {

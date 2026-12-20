@@ -7,14 +7,44 @@
 #include <numeric>
 
 namespace graph3d::io {
-drawing::Draft flatDrawing(const geometry::SheetMetal& sheet)
+namespace {
+void fitFlatSheet(drawing::Draft& draft, double length, double width, bool allowLandscape)
+{
+    using namespace drawing;
+    for (const auto format : {DraftFormat::A4, DraftFormat::A3, DraftFormat::A2, DraftFormat::A1, DraftFormat::A0}) {
+        if (format < draft.format) { continue; }
+        drawing::Draft candidate;
+        candidate.paper = draft.paper;
+        candidate.format = format;
+        for (const bool portrait : {draft.paper.portrait, !draft.paper.portrait}) {
+            if ((!allowLandscape && portrait != draft.paper.portrait)
+                || (draft.paper.eskd && format == DraftFormat::A4 && !portrait)) { continue; }
+            candidate.paper.portrait = portrait;
+            const auto body = draftFrame(candidate);
+            // The contour starts at (25,25); leave room for the bottom title block and notes.
+            if (25 + length <= body.right() - 3 && 25 + width <= draftTitleBlockBounds(candidate).top() - 10) {
+                draft.format = format;
+                draft.paper.portrait = portrait;
+                return;
+            }
+        }
+    }
+    fileError(QStringLiteral("The flat pattern does not fit on an A0 sheet at 1:1."));
+}
+}  // namespace
+
+drawing::Draft flatDrawing(const geometry::SheetMetal& sheet, bool eskd)
 {
     using namespace drawing;
     const auto flat = geometry::flattenSheet(sheet);
     const auto tr = [](const char* message) { return QCoreApplication::translate("FlatDrawing",message); };
-    Draft draft;
+    auto draft = eskd ? newEskdDrawing() : Draft{};
     draft.title = tr("Sheet metal development");
-    draft.a3 = flat.length > 220 || flat.width > 140;
+    if (eskd) {
+        fitFlatSheet(draft, flat.length, flat.width, true);
+    } else {
+        draft.format = flat.length > 220 || flat.width > 140 ? DraftFormat::A3 : DraftFormat::A4;
+    }
     draft.layers = {{"CUT"},{"BEND"},{"NOTES"}};
     constexpr double x0=25,y0=25;
     const auto at = [](double x,double y){return QPointF(x0+x,y0+y);};
@@ -61,7 +91,13 @@ drawing::Draft refreshFlatDrawing(drawing::Draft draft)
         || !std::holds_alternative<geometry::SheetMetal>(object->parameters)) {
         fileError(QStringLiteral("The source sheet metal part is missing or has an error."));
     }
-    auto replacement = flatDrawing(std::get<geometry::SheetMetal>(document.effectiveParameters(reference.objectId)));
+    const auto sheet = std::get<geometry::SheetMetal>(document.effectiveParameters(reference.objectId));
+    auto replacement = flatDrawing(sheet, false);
+    if (draft.paper.eskd) {
+        const auto flat = geometry::flattenSheet(sheet);
+        fitFlatSheet(draft, flat.length, flat.width, false);
+        replacement.format = draft.format;
+    }
     int layers[2];
     for (int i = 0; i < 2; ++i) {
         const auto& name = replacement.layers[i].name;
@@ -114,7 +150,7 @@ drawing::Draft refreshFlatDrawing(drawing::Draft draft)
         }
     }
     draft.paper.requirements = replacement.paper.requirements;
-    draft.a3 = draft.a3 || replacement.a3;
+    draft.format = std::max(draft.format, replacement.format);
     return draft;
 }
 }  // namespace graph3d::io

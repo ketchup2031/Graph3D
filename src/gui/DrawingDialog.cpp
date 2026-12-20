@@ -45,7 +45,7 @@ protected:
     {
         QPainter painter(this);
         painter.fillRect(rect(), palette().mid());
-        const QSizeF size = QSizeF(drawing::sheetWidth, drawing::sheetHeight)
+        const QSizeF size = drawing::quickSheetSize(options)
             .scaled(QSizeF(width() - 24, height() - 24), Qt::KeepAspectRatio);
         const QRectF paper((width() - size.width()) / 2, (height() - size.height()) / 2,
                            size.width(), size.height());
@@ -61,6 +61,8 @@ DrawingDialog::DrawingDialog(const TopoDS_Shape& body, drawing::Projections proj
     setWindowTitle(tr("Drawing — %1").arg(object));
     resize(1010, 740);
     preview_->options.title = object;
+    preview_->options.eskd = true;
+    preview_->options.font = drawing::newDrawingFont;
     preview_->options.designation = QStringLiteral("G3D-%1").arg(id, 4, 10, QLatin1Char('0'));
 
     auto* layout = new QVBoxLayout(this);
@@ -73,6 +75,29 @@ DrawingDialog::DrawingDialog(const TopoDS_Shape& body, drawing::Projections proj
     designation->setObjectName(QStringLiteral("drawingDesignation"));
     designation->setMaxLength(32);
     form->addRow(tr("Drawing number"), designation);
+    using drawing::DrawingFont;
+    auto* font = new QComboBox(this);
+    font->setObjectName(QStringLiteral("previewDrawingFont"));
+    font->addItem(tr("System default"), static_cast<int>(DrawingFont::Default));
+    for (const auto family : {DrawingFont::Technical, DrawingFont::Sans, DrawingFont::Serif, DrawingFont::Mono}) {
+        font->addItem(family == DrawingFont::Technical ? tr("Technical lettering (type B, 75°)")
+                                                       : drawing::drawingFontName(family), static_cast<int>(family));
+        font->setItemData(font->count() - 1, drawing::drawingLettering(family, 14), Qt::FontRole);
+    }
+    font->setCurrentIndex(font->findData(static_cast<int>(preview_->options.font)));
+    form->addRow(tr("Drawing font"), font);
+    auto* eskd = new QCheckBox(tr("ESKD title block"), this);
+    eskd->setObjectName(QStringLiteral("previewDrawingEskd"));
+    eskd->setChecked(preview_->options.eskd);
+    form->addRow(eskd);
+    connect(eskd, &QCheckBox::toggled, this, [this](bool checked) {
+        preview_->options.eskd = checked;
+        preview_->update();
+    });
+    connect(font, &QComboBox::currentIndexChanged, this, [this, font] {
+        preview_->options.font = static_cast<DrawingFont>(font->currentData().toInt());
+        preview_->update();
+    });
     layout->addLayout(form);
 
     auto* options = new QHBoxLayout;
@@ -182,7 +207,7 @@ DrawingDialog::DrawingDialog(const TopoDS_Shape& body, drawing::Projections proj
 void DrawingDialog::exportPdf()
 {
     QFileDialog dialog(this, tr("Save drawing"), {}, tr("PDF files (*.pdf)"));
-    dialog.setOption(QFileDialog::DontUseNativeDialog, darkThemeEnabled() || russianInterface());
+    dialog.setOption(QFileDialog::DontUseNativeDialog, darkThemeEnabled() || translatedInterface());
     dialog.setAcceptMode(QFileDialog::AcceptSave);
     dialog.setDefaultSuffix(QStringLiteral("pdf"));
     dialog.selectFile(QStringLiteral("Graph3D-drawing.pdf"));

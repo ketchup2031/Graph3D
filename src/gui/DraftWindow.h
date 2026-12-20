@@ -44,6 +44,8 @@ private:
     void exportCad(bool allSheets, bool dwg);
     bool saveDrawing(bool saveAs);
     void exportPdf();
+    QStringList releaseIssues(const drawing::Draft& draft) const;
+    void checkForRelease();
     void editSheet();
     void editTitleBlock();
     void saveDrawingTemplate();

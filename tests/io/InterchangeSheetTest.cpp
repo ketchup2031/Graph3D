@@ -198,7 +198,10 @@ void sheetMetal(const QDir& directory)
     check(draft.items.size() == 4 && draft.items[0].points.front() == draft.items[0].points.back()
         && draft.items[1].kind == DraftKind::Circle && draft.items[2].layer == 1 && draft.items[3].layer == 1,
         "Wrong cut or bend geometry");
-    check(io::exportDxf(directory.filePath("bracket-cut.dxf"),draft) == 0, "Flat pattern DXF is incomplete");
+    check(draft.paper.eskd && draft.paper.font == DrawingFont::Technical && draft.paper.portrait,
+          "Flat drawing did not use the ESKD defaults");
+    check(io::exportDxf(directory.filePath("bracket-cut.dxf"),io::flatDrawing(bracket, false)) == 0,
+          "Flat pattern DXF is incomplete");
     DraftItem note{DraftKind::Text,{100,100}};
     note.text = "Shop note";
     note.id = QUuid::createUuid();

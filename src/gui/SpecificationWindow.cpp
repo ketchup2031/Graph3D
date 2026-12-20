@@ -43,7 +43,7 @@ private:
 };
 QFileDialog::Options fileOptions()
 {
-    return darkThemeEnabled() || russianInterface() ? QFileDialog::DontUseNativeDialog : QFileDialog::Options{};
+    return darkThemeEnabled() || translatedInterface() ? QFileDialog::DontUseNativeDialog : QFileDialog::Options{};
 }
 }
 
@@ -97,6 +97,8 @@ SpecificationWindow::SpecificationWindow(DocumentWindow* host) : QMainWindow(hos
     link->addAction(tr("Link drawing sheet…"), this, &SpecificationWindow::chooseDrawing);
     link->addAction(tr("Refresh from assembly"), this, &SpecificationWindow::refresh)->setObjectName(QStringLiteral("refreshSpecification"));
     link->addAction(tr("Compare model, table and drawing…"), this, &SpecificationWindow::audit);
+    auto* settings = menuBar()->addMenu(tr("&Settings"));
+    addLanguageChoices(*settings->addMenu(tr("Language")), *this);
     connect(table_, &QTableWidget::cellChanged, this, &SpecificationWindow::editCell);
     connect(title_, &QLineEdit::editingFinished, this, &SpecificationWindow::editTitle);
     connect(designation_, &QLineEdit::editingFinished, this, &SpecificationWindow::editTitle);

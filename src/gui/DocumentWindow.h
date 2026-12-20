@@ -39,6 +39,7 @@ private:
         QString id;
         QString label;
         QString importPath;
+        QString snapshotSource;
         bool pending = false;
     };
 

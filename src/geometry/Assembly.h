@@ -23,7 +23,7 @@ struct Placement {
 };
 
 enum class MateKind { Plane, Cylinder };
-enum class MateMode { Align, Distance, Angle, Travel, Screw };
+enum class MateMode { Align, Distance, Angle, Travel, Screw, AxialDistance };
 
 struct MateSurface {
     MateKind kind = MateKind::Plane;

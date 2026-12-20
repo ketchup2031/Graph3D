@@ -61,14 +61,14 @@ void volumeIs(const TopoDS_Shape& shape, double expected)
     }
 }
 
-geom::FaceReference topFace(const TopoDS_Shape& body)
+geom::FaceReference topFace(const TopoDS_Shape& body, double height = 100, double x = 50)
 {
     for (TopExp_Explorer it(body, TopAbs_FACE); it.More(); it.Next()) {
         const auto face = TopoDS::Face(it.Current());
         const BRepAdaptor_Surface surface(face);
-        if (surface.GetType() == GeomAbs_Plane && std::abs(surface.Plane().Location().Z() - 100) < 1.e-7
+        if (surface.GetType() == GeomAbs_Plane && std::abs(surface.Plane().Location().Z() - height) < 1.e-7
             && std::abs(surface.Plane().Axis().Direction().Z()) > 0.9999) {
-            return geom::locateHole(face, {50, 50, 150}, {0, 0, -1});
+            return geom::locateHole(face, {x, 50, height + 50}, {0, 0, -1});
         }
     }
     throw std::runtime_error("Missing top face of the reference cube");
@@ -133,15 +133,38 @@ void dependencyAndFile()
     volumeIs(model.find(chamfer)->shape, 998'750 - 3600 * pi);
 
     check(model.editExtrude(prism, 120), "Upstream geometry edit failed");
-    check(model.find(hole)->status == doc::Status::Failed && model.find(hole)->shape.IsNull(),
-          "A face that moved was silently reused");
-    check(model.find(chamfer)->status == doc::Status::Blocked, "Chamfer should be blocked by a bad hole");
-    check(model.find(fillet)->status == doc::Status::Failed && model.find(fillet)->shape.IsNull(),
-          "A changed edge was silently reused");
-    check(model.undo(), "Cannot undo upstream geometry change");
+    check(model.firstFailedOperation() == nullptr, "A unique moved support was lost");
+    volumeIs(model.find(chamfer)->shape, 1'198'500 - 4320 * pi);
+    volumeIs(model.find(fillet)->shape, 1'200'000 - 120 * (100 - 25 * pi));
+    const auto moved = std::get<doc::Hole>(model.find(hole)->parameters).face;
+    check(std::abs(moved.center[2] - 120) < 1.e-7, "The hole anchor did not follow the top face");
+    check(model.undo(), "Cannot undo the thickness edit");
     volumeIs(model.find(chamfer)->shape, 998'750 - 3600 * pi);
-    check(model.redo(), "Cannot redo upstream geometry change");
-    check(model.find(chamfer)->status == doc::Status::Blocked, "Redone dependency failure was lost");
+    check(model.redo(), "Cannot redo the thickness edit");
+    volumeIs(model.find(chamfer)->shape, 1'198'500 - 4320 * pi);
+
+    check(model.editSketch(sketch, {geom::Plane::XY, {geom::Rectangle{{60, 0}, {100, 100}}}}),
+          "Could not remove the original hole support");
+    check(model.firstFailedOperation() && model.firstFailedOperation()->id == hole,
+          "The missing support did not identify the first failed operation");
+    check(model.find(chamfer)->status == doc::Status::Blocked, "Chamfer should be blocked by a bad hole");
+    const auto revision = model.revision();
+    auto invalid = moved;
+    invalid.center[2] += 5;
+    rejects([&] { model.reattachPlanarSupport(hole, invalid); }, "An invalid replacement was accepted");
+    check(model.revision() == revision, "An invalid replacement modified the model");
+    check(model.reattachPlanarSupport(hole, topFace(model.find(prism)->shape, 120, 80)),
+          "The hole could not be repaired in place");
+    volumeIs(model.find(hole)->shape, 480'000 - 4320 * pi);
+    if (model.find(chamfer)->status == doc::Status::Failed) {
+        check(model.reattachTreatmentEdges(chamfer, {uprightEdge(model.find(hole)->shape)}),
+              "The chamfer could not be repaired in place");
+    }
+    volumeIs(model.find(chamfer)->shape, 478'500 - 4320 * pi);
+    while (std::get<doc::Hole>(model.find(hole)->parameters).face != moved
+           || model.find(chamfer)->status != doc::Status::Ready) {
+        check(model.undo(), "Cannot undo support replacement");
+    }
     check(model.undo(), "Cannot restore the good project");
 
     QTemporaryDir folder;

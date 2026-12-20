@@ -17,6 +17,7 @@ class StartPage final : public QWidget {
 public:
     explicit StartPage(QWidget* parent = nullptr);
     void rememberProject(const QString& path);
+    void forgetProject(const QString& path);
     void setDarkTheme(bool dark);
     void setWorkspaceAvailable(bool available);
 
@@ -30,6 +31,7 @@ signals:
     void sketchRequested();
     void openRequested();
     void recentRequested(const QString& path);
+    void recentRelinkRequested(const QString& previous, const QString& replacement);
     void exampleRequested(const QString& path);
     void resumeRequested();
     void controlsRequested();

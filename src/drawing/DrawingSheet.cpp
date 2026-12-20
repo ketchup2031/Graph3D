@@ -1,4 +1,5 @@
 #include "drawing/DrawingSheet.h"
+#include "drawing/Draft.h"
 #include "drawing/ModelViews.h"
 
 #include <QCoreApplication>
@@ -21,12 +22,12 @@ namespace {
 
 struct Scale { double factor; QString text; };
 
-Scale chooseScale(const Projections& views)
+Scale chooseScale(const Projections& views, double maxRatio = 10)
 {
     const auto& front = views.front;
     const auto& top = views.top;
-    const double ratio = std::min(102 / std::max(front.width, top.height),
-                                  51 / std::max(front.height, top.height));
+    const double ratio = std::min({102 / std::max(front.width, top.height),
+                                  51 / std::max(front.height, top.height), maxRatio});
     constexpr std::array scales{10.0, 5.0, 2.0, 1.0, 0.5, 0.2, 0.1, 0.05, 0.02, 0.01,
                                 0.005, 0.002, 0.001};
     for (const double factor : scales) {
@@ -159,7 +160,8 @@ void roundDimensions(QPainter& p, const View& view, QPointF origin, double scale
         }
     }
 
-    const double bendX = origin.x() - std::max(75.0, view.width * scale / 2 + 12);
+    const double left = p.hasClipping() ? p.clipBoundingRect().left() : 0;
+    const double bendX = std::max(left + 33, origin.x() - std::max(75.0, view.width * scale / 2 + 12));
     const double textX = bendX - 32;
     // Reserve the lower-left quadrant for callouts. Largest circles take the
     // upper rows; stagger the touch points so concentric leaders do not coincide.
@@ -510,6 +512,20 @@ void paintAdditionalViews(QPainter& p, const ModelViews& model)
 
 ViewLayout defaultViewLayout(const Projections& views, QSizeF paper)
 {
+    if (paper.width() < paper.height()) {
+        // Fit both upper views to columns and reserve space below the top view for the title block.
+        const double left = 20, right = paper.width() - 5, usable = right - left;
+        const double upperY = paper.height() * .23;
+        const double lowerY = paper.height() * .57;
+        const double maxRatio = std::min({(usable * .38 - 13) / views.front.width,
+            (usable * .38 - 13) / views.right.width, (usable * .38 - 13) / views.top.width,
+            2 * (upperY - 13) / std::max(views.front.height, views.right.height),
+            2 * (paper.height() - 60 - lowerY - 14) / views.top.height});
+        const auto scale = chooseScale(views, maxRatio).factor;
+        return {{{{left + usable * .73, upperY}, scale},
+                 {{left + usable * .24, upperY}, scale},
+                 {{left + usable * .73, lowerY}, scale}}};
+    }
     const double scale = chooseScale(views).factor;
     const auto point = [paper](double x, double y) {
         return QPointF(x * paper.width() / sheetWidth, y * paper.height() / sheetHeight);
@@ -586,13 +602,44 @@ void paintModelViews(QPainter& painter, const ModelViews& model, bool eskd)
     }
 }
 
+QSizeF quickSheetSize(const SheetOptions& options)
+{
+    return options.eskd ? draftSize(newEskdDrawing()) : QSizeF(sheetWidth, sheetHeight);
+}
+
+static Draft quickEskdDraft(const Projections& views, const SheetOptions& options, const Section* section)
+{
+    auto draft = newEskdDrawing();
+    draft.paper.font = options.font;
+    draft.title = options.title;
+    draft.number = options.designation;
+    auto& model = draft.modelViews.emplace();
+    model.layout = defaultViewLayout(views, draftSize(draft));
+    model.geometry = std::make_shared<ModelProjection>(ModelProjection{
+        views, section ? std::optional<Section>(*section) : std::nullopt});
+    model.dimensions = options.dimensions;
+    model.hiddenLines = options.hiddenLines;
+    return draft;
+}
+
 void paintSheet(QPainter& painter, const QRectF& area, const Projections& views, const SheetOptions& options,
                 const Section* section)
 {
+    if (options.eskd) {
+        const auto draft = quickEskdDraft(views, options, section);
+        const auto size = draftSize(draft);
+        painter.save();
+        painter.translate(area.topLeft());
+        painter.scale(area.width() / size.width(), area.height() / size.height());
+        paintDraft(painter, draft);
+        painter.restore();
+        return;
+    }
     painter.save();
     painter.translate(area.topLeft());
     painter.scale(area.width() / sheetWidth, area.height() / sheetHeight);
     painter.setRenderHint(QPainter::Antialiasing);
+    if (options.font != DrawingFont::Default) { painter.setFont(drawingLettering(options.font, 4)); }
     painter.fillRect(QRectF(0, 0, sheetWidth, sheetHeight), Qt::white);
     pen(painter, 0.5);
     painter.drawRect(QRectF(10, 10, 277, 190));
@@ -607,6 +654,10 @@ void paintSheet(QPainter& painter, const QRectF& area, const Projections& views,
 void savePdf(const QString& path, const Projections& views, const SheetOptions& options,
                 const Section* section)
 {
+    if (options.eskd) {
+        exportDraftPdf(path, quickEskdDraft(views, options, section));
+        return;
+    }
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly)) {
         throw std::runtime_error(file.errorString().toStdString());
