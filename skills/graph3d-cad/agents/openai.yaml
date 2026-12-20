@@ -1,0 +1,4 @@
+interface:
+  display_name: "Graph3D CAD"
+  short_description: "Build and inspect Graph3D CAD models"
+  default_prompt: "Use $graph3d-cad to build, inspect, edit, or export a Graph3D model."
