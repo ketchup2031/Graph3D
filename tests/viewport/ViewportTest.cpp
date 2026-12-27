@@ -704,6 +704,61 @@ private slots:
         QCOMPARE(saved->accessibleName(), QStringLiteral("welcome-project.graph3d"));
     }
 
+    void variantControlsAndSearch()
+    {
+        using namespace graph3d;
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        DocumentWindow window(nullptr, directory.filePath("recovery"));
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        QVERIFY(window.openDocument(":/examples/parametric-flange.graph3d", true));
+        auto* model = qobject_cast<MainWindow*>(window.findChild<QTabWidget*>("documentTabs")->currentWidget());
+        QVERIFY(model);
+        auto* picker = model->findChild<QComboBox*>("quickVariant");
+        auto* query = model->findChild<QLineEdit*>("modelTreeSearch");
+        auto* tree = model->findChild<QTreeWidget*>("modelTree");
+        QVERIFY(picker && query && tree && picker->isVisible());
+        QCOMPARE(picker->count(), 4);
+        const auto choose = picker->findData(QString("H20-N6"));
+        QVERIFY(choose > 0);
+        picker->setCurrentIndex(choose);
+        emit picker->activated(choose);
+        QVERIFY(model->isWindowModified());
+        auto* extrusion = tree->topLevelItem(0)->child(0);
+        auto* pattern = extrusion->child(0)->child(0)->child(0);
+        QVERIFY(pattern->text(1).contains("6 instances"));
+        tree->setCurrentItem(extrusion);
+        auto* distance = model->findChild<QDoubleSpinBox*>("propertyDistance");
+        QVERIFY(distance && distance->value() == 20 && !distance->isEnabled());
+        auto* formula = model->findChild<QPushButton*>("editPropertyFormulas");
+        QVERIFY(formula && formula->isVisible());
+        bool computed = false;
+        QTimer::singleShot(0, model, [&] {
+            auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!dialog) { return; }
+            auto* grid = dialog->findChild<QTableWidget*>("modelFormulasTable");
+            if (grid && grid->rowCount() > 0 && grid->item(0,2)) {
+                computed = grid->item(0,2)->text() == "20" && !(grid->item(0,2)->flags() & Qt::ItemIsEditable);
+            }
+            dialog->reject();
+        });
+        formula->click();
+        QVERIFY(computed);
+        query->setText("#2");
+        QVERIFY(!extrusion->isHidden() && pattern->isHidden());
+        query->setText("cIRCUlar");
+        QVERIFY(!pattern->isHidden() && !extrusion->isHidden());
+        query->setText("definitely-missing");
+        QVERIFY(tree->topLevelItem(0)->isHidden() && !tree->currentItem());
+        query->clear();
+        QVERIFY(!tree->topLevelItem(0)->isHidden());
+        model->findChild<QAction*>("undoDocument")->trigger();
+        QCOMPARE(picker->currentIndex(), 0);
+        QVERIFY(pattern->text(1).contains("4 instances") && !model->isWindowModified());
+        QVERIFY(window.close());
+    }
+
     void parametricFlangeWorkflow()
     {
         using namespace graph3d;

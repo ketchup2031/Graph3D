@@ -20,7 +20,8 @@ PropertyPanel::PropertyPanel(QWidget* parent)
       diameter_(new QDoubleSpinBox(this)), depth_(new QDoubleSpinBox(this)),
       through_(new QCheckBox(tr("Through"), this)), edgeSize_(new QDoubleSpinBox(this)),
       transform_(new TransformEditor(this)), editComponents_(new QPushButton(tr("Edit components and mates…"), this)),
-      apply_(new QPushButton(tr("Apply"), this))
+      apply_(new QPushButton(tr("Apply"), this)), bindings_(new QLabel(this)),
+      editFormulas_(new QPushButton(tr("Edit variables and formulas…"), this))
 {
     setObjectName(QStringLiteral("propertyPanel"));
     object_->setObjectName(QStringLiteral("propertyObject"));
@@ -38,24 +39,32 @@ PropertyPanel::PropertyPanel(QWidget* parent)
     for (auto* label : {object_, details_, state_}) {
         label->setWordWrap(true);
     }
-    state_->setTextFormat(Qt::PlainText);
+    for (auto* label : {object_, details_, state_, bindings_}) { label->setTextFormat(Qt::PlainText); }
+    bindings_->setWordWrap(true);
+    bindings_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    bindings_->setObjectName(QStringLiteral("propertyBindings"));
+    editFormulas_->setObjectName(QStringLiteral("editPropertyFormulas"));
+    connect(editFormulas_, &QPushButton::clicked, this, &PropertyPanel::formulasRequested);
     form_->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
     form_->addRow(object_);
     form_->addRow(details_);
     form_->addRow(state_);
     for (auto* number : {distance_, offset_}) {
+        number->setDecimals(4);
         number->setRange(-100000, 100000);
         number->setSuffix(tr(" mm"));
     }
     axis_->addItems({tr("U (horizontal)"), tr("V (vertical)")});
-    angle_->setRange(0.01, 360);
+    angle_->setDecimals(4);
+    angle_->setRange(0.0001, 360);
     angle_->setSuffix(QStringLiteral("°"));
     form_->addRow(tr("Distance"), distance_);
     form_->addRow(tr("Axis"), axis_);
     form_->addRow(tr("Offset"), offset_);
     form_->addRow(tr("Angle"), angle_);
     for (auto* value : {diameter_, depth_, edgeSize_}) {
-        value->setRange(0.01, 100000);
+        value->setDecimals(4);
+        value->setRange(0.0001, 100000);
         value->setSuffix(tr(" mm"));
     }
     form_->addRow(tr("Diameter"), diameter_);
@@ -67,6 +76,8 @@ PropertyPanel::PropertyPanel(QWidget* parent)
     form_->addRow(editComponents_);
     connect(editComponents_, &QPushButton::clicked, this, [this] { emit assemblyEditRequested(id_); });
     form_->addRow(apply_);
+    form_->addRow(bindings_);
+    form_->addRow(editFormulas_);
     connect(apply_, &QPushButton::clicked, this, [this] {
         if (id_ && form_->isRowVisible(distance_)) {
             emit extrudeEdited(id_, distance_->value());
@@ -84,8 +95,30 @@ PropertyPanel::PropertyPanel(QWidget* parent)
     showObject(nullptr, {}, {});
 }
 
-void PropertyPanel::showObject(const document::Object* object, const QString& name, const QString& details)
+void PropertyPanel::showObject(const document::Object* object, const QString& name, const QString& details,
+                               const document::Document* model)
 {
+    std::optional<document::Object> effective;
+    const document::Expressions* formulas = nullptr;
+    QStringList expressions;
+    if (model && object) {
+        const auto& bindings = model->configuration().bindings;
+        if (const auto found = bindings.find(object->id); found != bindings.end()) {
+            formulas = &found->second;
+            for (const auto& [key, expression] : *formulas) {
+                expressions << QString::fromStdString(key) + QStringLiteral(" = ") + QString::fromStdString(expression);
+            }
+            if (object->status == document::Status::Ready) {
+                effective = *object;
+                effective->parameters = model->effectiveParameters(object->id);
+                object = &*effective;
+            }
+        }
+    }
+    const auto driven = [&](const char* key) { return formulas && formulas->contains(key); };
+    bindings_->setText(expressions.join(u'\n'));
+    form_->setRowVisible(bindings_, formulas != nullptr);
+    form_->setRowVisible(editFormulas_, formulas != nullptr);
     id_ = object ? object->id : 0;
     object_->setText(object ? name : tr("Select an object in the model tree."));
     details_->setText(details);
@@ -116,7 +149,18 @@ void PropertyPanel::showObject(const document::Object* object, const QString& na
     const auto* transform = object ? std::get_if<document::Transform>(&object->parameters) : nullptr;
     form_->setRowVisible(transform_, transform != nullptr);
     form_->setRowVisible(editComponents_, object && std::holds_alternative<document::Assembly>(object->parameters));
-    form_->setRowVisible(apply_, extrusion || revolution || hole || edge || transform);
+    distance_->setEnabled(!driven("distance"));
+    offset_->setEnabled(!driven("offset") && !(revolution && revolution->datumAxis));
+    axis_->setEnabled(!(revolution && revolution->datumAxis));
+    angle_->setEnabled(!driven("angle"));
+    diameter_->setEnabled(!driven("diameter"));
+    through_->setEnabled(!driven("depth"));
+    edgeSize_->setEnabled(!driven("size"));
+    transform_->setEnabled(!formulas);
+    form_->setRowVisible(apply_, (extrusion && !driven("distance"))
+        || (revolution && (axis_->isEnabled() || angle_->isEnabled()))
+        || (hole && (diameter_->isEnabled() || through_->isEnabled()))
+        || (edge && !driven("size")) || (transform && !formulas));
     if (transform) {
         transform_->setParameters(transform->parameters);
     }
@@ -124,7 +168,7 @@ void PropertyPanel::showObject(const document::Object* object, const QString& na
         diameter_->setValue(hole->size.diameter);
         depth_->setValue(hole->size.depth);
         through_->setChecked(hole->size.through);
-        depth_->setDisabled(hole->size.through);
+        depth_->setDisabled(hole->size.through || driven("depth"));
     }
     if (edge) {
         edgeSize_->setValue(edge->size);

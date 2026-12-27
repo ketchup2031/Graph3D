@@ -1,4 +1,13 @@
 {
+  "Variables…": "Переменные…",
+  "Active value": "Текущее значение",
+  "Check expression": "Ошибка в формуле",
+  "Active variant": "Активное исполнение",
+  "Switch variant. Undo restores the previous geometry.": "Выберите исполнение. Отмена вернёт предыдущую геометрию.",
+  "Active variant: %1": "Активное исполнение — %1",
+  "Edit variables and formulas…": "Изменить переменные и формулы…",
+  "Find operation or #ID": "Поиск операции или #ID",
+  "Search model tree": "Поиск в дереве модели",
   "Flange family": "Семейство фланцев",
   "Switch thickness and hole count in Model → Variables and variants.": "Меняйте толщину и число отверстий в меню «Модель → Переменные и исполнения».",
   "Bushing family": "Семейство втулок",

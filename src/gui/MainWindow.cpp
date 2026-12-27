@@ -43,6 +43,9 @@
 #include <QFileDialog>
 #include <QFormLayout>
 #include <QInputDialog>
+#include <QHeaderView>
+#include <QHBoxLayout>
+#include <QScrollArea>
 #include <QLineEdit>
 #include <QIcon>
 #include <QMenu>
@@ -122,19 +125,32 @@ MainWindow::MainWindow(DocumentWindow* host)
     connect(startPage_, &StartPage::resumeRequested, this, &MainWindow::showWorkspace);
     connect(startPage_, &StartPage::controlsRequested, this, &MainWindow::showMouseControls);
     showStartPage();
+    connect(properties_, &PropertyPanel::formulasRequested, this, &MainWindow::editVariables);
     connect(properties_, &PropertyPanel::extrudeEdited, this, [this](int id, double distance) {
         editFeature(id, [this, id, distance] { return document_.editExtrude(id, distance); });
     });
     connect(properties_, &PropertyPanel::revolveEdited, this,
         [this](int id, geometry::Axis axis, double offset, double angle) {
             editFeature(id, [this, id, axis, offset, angle] {
-                return document_.editRevolve(id, axis, offset, angle);
+                const auto& original = std::get<document::Revolve>(document_.find(id)->parameters);
+                const auto& bindings = document_.configuration().bindings;
+                const auto fields = bindings.find(id);
+                const bool bound = fields != bindings.end();
+                return document_.editRevolve(id, axis,
+                    bound && fields->second.contains("offset") ? original.offset : offset,
+                    bound && fields->second.contains("angle") ? original.angle : angle);
             });
         });
     connect(properties_, &PropertyPanel::holeEdited, this, [this](int id, double diameter, double depth, bool through) {
         editFeature(id, [this, id, diameter, depth, through] {
             auto size = std::get<document::Hole>(document_.find(id)->parameters).size;
-            size.diameter = diameter; size.depth = depth; size.through = through;
+            const auto& bindings = document_.configuration().bindings;
+            const auto fields = bindings.find(id);
+            if (fields == bindings.end() || !fields->second.contains("diameter")) { size.diameter = diameter; }
+            if (fields == bindings.end() || !fields->second.contains("depth")) {
+                size.depth = depth;
+                size.through = through;
+            }
             return document_.editHole(id, size);
         });
     });
@@ -226,6 +242,7 @@ bool MainWindow::newProject()
         return false;
     }
     if (aiChat_) { aiChat_->resetConversation(); }
+    search_->clear();
     document_ = document::Document{};
     projectPath_.clear();
     savedRevision_ = document_.revision();
@@ -497,7 +514,8 @@ void MainWindow::createMenus()
     connect(editAdvanced_, &QAction::triggered, this, [this] {
         const auto* object = document_.find(selectedId());
         if (object && (document::isAdvanced(object->parameters) || std::holds_alternative<document::Annotation3d>(object->parameters))) {
-            configureAdvanced(objectName(*object), object->parameters, object->id);
+            if (document_.configuration().bindings.contains(object->id)) { editVariables(); }
+            else { configureAdvanced(objectName(*object), object->parameters, object->id); }
         }
     });
     auto* measure = model->addMenu(tr("Measure"));
@@ -627,17 +645,71 @@ void MainWindow::createModelTree()
     dock->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetFloatable);
     tree_->setObjectName(QStringLiteral("modelTree"));
     tree_->setHeaderLabels({tr("Object"), tr("Source / settings"), tr("State")});
-    dock->setWidget(tree_);
+    auto* panel = new QWidget(dock);
+    auto* column = new QVBoxLayout(panel);
+    column->setContentsMargins(4, 3, 4, 4);
+    column->setSpacing(5);
+    auto* controls = new QHBoxLayout;
+    search_ = new QLineEdit(panel);
+    search_->setObjectName(QStringLiteral("modelTreeSearch"));
+    search_->setClearButtonEnabled(true);
+    search_->setPlaceholderText(tr("Find operation or #ID"));
+    search_->setAccessibleName(tr("Search model tree"));
+    search_->setMinimumWidth(80);
+    controls->addWidget(search_, 1);
+    parameters_ = new QPushButton(tr("Variables…"), panel);
+    parameters_->setObjectName(QStringLiteral("treeVariables"));
+    controls->addWidget(parameters_);
+    column->addLayout(controls);
+    variants_ = new QComboBox(panel);
+    variants_->setObjectName(QStringLiteral("quickVariant"));
+    variants_->setAccessibleName(tr("Active variant"));
+    variants_->setToolTip(tr("Switch variant. Undo restores the previous geometry."));
+    variants_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    variants_->setMinimumContentsLength(8);
+    variants_->hide();
+    column->addWidget(variants_);
+    tree_->setIndentation(14);
+    tree_->setAlternatingRowColors(true);
+    tree_->setUniformRowHeights(true);
+    tree_->header()->setStretchLastSection(false);
+    tree_->header()->setSectionResizeMode(0, QHeaderView::Interactive);
+    tree_->header()->resizeSection(0, 186);
+    tree_->header()->setSectionResizeMode(1, QHeaderView::Stretch);
+    tree_->header()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    column->addWidget(tree_, 1);
+    dock->setWidget(panel);
+    connect(search_, &QLineEdit::textChanged, this, &MainWindow::filterModelTree);
+    connect(parameters_, &QPushButton::clicked, this, &MainWindow::editVariables);
+    connect(variants_, &QComboBox::activated, this, [this](int index) {
+        const auto target = variants_->itemData(index).toString();
+        const auto id = selectedId();
+        try {
+            if (document_.selectVariant(target.toStdString())) {
+                refreshDocument(id);
+                viewport_->fitScene();
+                report(tr("Active variant: %1").arg(variants_->currentText()));
+            }
+        } catch (const std::exception& error) {
+            refreshVariants();
+            showSceneError(localizedDiagnostic(error.what()));
+        }
+    });
     addDockWidget(Qt::RightDockWidgetArea, dock);
 
     auto* propertyDock = propertyDock_ = new QDockWidget(tr("Properties"), this);
     propertyDock->setObjectName(QStringLiteral("propertiesDock"));
     propertyDock->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetFloatable);
-    propertyDock->setWidget(properties_);
+    auto* scroll = new QScrollArea(propertyDock);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setWidgetResizable(true);
+    scroll->setWidget(properties_);
+    propertyDock->setWidget(scroll);
     splitDockWidget(dock, propertyDock, Qt::Vertical);
-    resizeDocks({dock}, {310}, Qt::Horizontal);
+    resizeDocks({dock}, {380}, Qt::Horizontal);
 
     connect(viewport_, &Viewport::objectSelected, this, [this](int id) {
+        if (items_.value(id) && items_.value(id)->isHidden()) { search_->clear(); }
         {
             const QSignalBlocker block(tree_);
             tree_->setCurrentItem(items_.value(id));
@@ -657,7 +729,9 @@ void MainWindow::createModelTree()
     connect(tree_, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem* item, int) {
         const auto id = item->data(0, objectIdRole).toInt();
         const auto* object = document_.find(id);
-        if (object && std::holds_alternative<document::Assembly>(object->parameters)) {
+        if (object && document_.configuration().bindings.contains(id)) {
+            editVariables();
+        } else if (object && std::holds_alternative<document::Assembly>(object->parameters)) {
             configureAssembly(id);
         } else if (object && std::holds_alternative<geometry::Fastener>(object->parameters)) {
             configureFastener(id);
@@ -684,6 +758,48 @@ void MainWindow::createModelTree()
             refreshDocument(selectedId());
         }
     });
+}
+
+void MainWindow::filterModelTree()
+{
+    const auto query = search_->text().trimmed();
+    QSignalBlocker block(tree_);
+    // Objects are stored in creation order, so every parent precedes its children.
+    for (const auto& object : document_.objects()) {
+        auto* item = items_.value(object.id);
+        if (!item) { continue; }
+        const bool match = query.isEmpty() || query == QStringLiteral("#%1").arg(object.id)
+            || (!query.startsWith(u'#') && (item->text(0).contains(query, Qt::CaseInsensitive)
+                || item->text(1).contains(query, Qt::CaseInsensitive) || item->text(2).contains(query, Qt::CaseInsensitive)
+                || QString::fromStdString(object.properties.name).contains(query, Qt::CaseInsensitive)
+                || QString::fromStdString(object.properties.designation).contains(query, Qt::CaseInsensitive)));
+        item->setHidden(!match);
+        if (match && !query.isEmpty()) {
+            for (auto* parent = item->parent(); parent; parent = parent->parent()) {
+                parent->setHidden(false);
+                parent->setExpanded(true);
+            }
+        }
+    }
+    if (tree_->currentItem() && tree_->currentItem()->isHidden()) {
+        tree_->setCurrentItem(nullptr);
+        viewport_->selectObject(0);
+        updateSelection();
+    }
+}
+
+void MainWindow::refreshVariants()
+{
+    const auto& config = document_.configuration();
+    const QSignalBlocker block(variants_);
+    variants_->clear();
+    variants_->addItem(tr("Base model"), QString{});
+    for (const auto& [label, overrides] : config.variants) {
+        const auto name = QString::fromStdString(label);
+        variants_->addItem(name, name);
+    }
+    variants_->setCurrentIndex(variants_->findData(QString::fromStdString(config.activeVariant)));
+    variants_->setVisible(!config.variants.empty());
 }
 
 void MainWindow::refreshDocument(int selection)
@@ -739,6 +855,7 @@ void MainWindow::refreshDocument(int selection)
             const auto details = objectDetails(object);
             const auto error = localizedDiagnostic(object.error.c_str());
             item->setText(0, objectName(object));
+            item->setToolTip(0, item->text(0));
             item->setText(1, details);
             item->setToolTip(1, details);
             item->setText(2, object.status == document::Status::Failed ? tr("Invalid")
@@ -752,6 +869,8 @@ void MainWindow::refreshDocument(int selection)
             tree_->scrollToItem(current);
         }
     }
+    filterModelTree();
+    refreshVariants();
     viewport_->selectObject(selectedId());
     updateSelection();
     updateFileState();
@@ -767,7 +886,7 @@ void MainWindow::updateSelection()
 {
     const auto* object = document_.find(selectedId());
     properties_->showObject(object, object ? objectName(*object) : QString{},
-                            object ? objectDetails(*object) : QString{});
+                            object ? objectDetails(*object) : QString{}, &document_);
     updateActions();
 }
 
@@ -804,7 +923,6 @@ void MainWindow::updateActions()
     viewMenu_->setEnabled(modeling);
     sketchMenu_->setEnabled(modeling);
     tree_->setEnabled(modeling);
-    properties_->setEnabled(modeling);
     editSketch_->setEnabled(modeling && sketch && !pendingMachining_);
     const bool available = modeling && !pendingMachining_;
     if (aiChat_) { aiChat_->updateAvailability(available, document_.revision()); }
@@ -815,6 +933,10 @@ void MainWindow::updateActions()
             || std::holds_alternative<document::EdgeTreatment>(object->parameters) || (sketchSupport && sketchSupport->support)));
     }
     variables_->setEnabled(available);
+    variants_->setEnabled(available);
+    parameters_->setEnabled(available);
+    search_->setEnabled(available);
+    properties_->setEnabled(available);
     featurePattern_->setEnabled(available && object && validBody(*object) && document::featureBase(object->parameters));
     const bool selectedBody = object && validBody(*object);
     newDatumSketch_->setEnabled(available && object && object->status == document::Status::Ready
@@ -1387,6 +1509,7 @@ void MainWindow::openProjectPath(const QString& path, bool example)
         }
         viewport_->syncDocument(document::Document{});
         if (aiChat_) { aiChat_->resetConversation(); }
+        search_->clear();
         document_ = std::move(loaded);
         projectPath_ = example ? QString{} : path;
         savedRevision_ = document_.revision();

@@ -12,6 +12,9 @@
 
 class QAction;
 class QCloseEvent;
+class QComboBox;
+class QLineEdit;
+class QPushButton;
 class QDockWidget;
 class QMenu;
 class QStackedWidget;
@@ -90,6 +93,8 @@ private:
     void showAssemblyStructure();
     void showDrawing();
     void createModelTree();
+    void filterModelTree();
+    void refreshVariants();
     void refreshDocument(int selection);
     void editVariables();
     void configureHole(int body, const geometry::FaceReference& face, geometry::HoleSize size, int editing = 0);
@@ -122,6 +127,9 @@ private:
     SketchEditor* sketchEditor_;
     StartPage* startPage_;
     QTreeWidget* tree_;
+    QLineEdit* search_ = nullptr;
+    QComboBox* variants_ = nullptr;
+    QPushButton* parameters_ = nullptr;
     PropertyPanel* properties_;
     AiChatDock* aiChat_ = nullptr;
     QHash<int, QTreeWidgetItem*> items_;

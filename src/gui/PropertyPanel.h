@@ -11,7 +11,7 @@ class QFormLayout;
 class QLabel;
 class QPushButton;
 
-namespace graph3d::document { struct Object; }
+namespace graph3d::document { class Document; struct Object; }
 
 namespace graph3d {
 
@@ -22,9 +22,11 @@ class PropertyPanel final : public QWidget {
 
 public:
     explicit PropertyPanel(QWidget* parent = nullptr);
-    void showObject(const document::Object* object, const QString& name, const QString& details);
+    void showObject(const document::Object* object, const QString& name, const QString& details,
+                    const document::Document* model = nullptr);
 
 signals:
+    void formulasRequested();
     void extrudeEdited(int id, double distance);
     void revolveEdited(int id, geometry::Axis axis, double offset, double angle);
     void holeEdited(int id, double diameter, double depth, bool through);
@@ -48,6 +50,8 @@ private:
     TransformEditor* transform_;
     QPushButton* editComponents_;
     QPushButton* apply_;
+    QLabel* bindings_;
+    QPushButton* editFormulas_;
     int id_ = 0;
 };
 

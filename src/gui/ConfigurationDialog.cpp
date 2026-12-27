@@ -7,6 +7,8 @@
 #include <QDialogButtonBox>
 #include <QHeaderView>
 #include <QLabel>
+#include <QLocale>
+#include <QSignalBlocker>
 #include <QPushButton>
 #include <QTabWidget>
 #include <QTableWidget>
@@ -69,9 +71,9 @@ void MainWindow::editVariables()
         const auto* item = grid->item(r, c);
         return item ? item->text().trimmed().toStdString() : std::string{};
     };
-    auto* vars = table(tr("Variables"), {tr("Name"), tr("Expression")}, true);
+    auto* vars = table(tr("Variables"), {tr("Name"), tr("Expression"), tr("Active value")}, true);
     auto* variants = table(tr("Variant overrides"), {tr("Variant"), tr("Variable"), tr("Expression")}, true);
-    auto* bindings = table(tr("Object #%1 formulas").arg(id), {tr("Parameter"), tr("Expression")}, false);
+    auto* bindings = table(tr("Object #%1 formulas").arg(id), {tr("Parameter"), tr("Expression"), tr("Active value")}, false);
     vars->setObjectName(QStringLiteral("modelVariablesTable"));
     variants->setObjectName(QStringLiteral("modelVariantsTable"));
     bindings->setObjectName(QStringLiteral("modelFormulasTable"));
@@ -114,9 +116,53 @@ void MainWindow::editVariables()
     active->setEditText(QString::fromStdString(config.activeVariant));
     connect(variants, &QTableWidget::cellChanged, &dialog, [&] { syncVariants(); });
     connect(variants->model(), &QAbstractItemModel::rowsRemoved, &dialog, [&] { syncVariants(); });
+    const auto recalculate = [=] {
+        // Evaluate expressions without running any solid operations before OK.
+        const QSignalBlocker blockVariables(vars);
+        const QSignalBlocker blockFields(bindings);
+        document::Configuration preview;
+        const auto selected = active->currentText().trimmed().toStdString();
+        for (int i = 0; i < vars->rowCount(); ++i) {
+            auto key = cell(vars, i, 0);
+            if (!key.empty()) { preview.variables[key] = cell(vars, i, 1); }
+        }
+        if (!selected.empty()) {
+            for (int i = 0; i < variants->rowCount(); ++i) {
+                if (cell(variants, i, 0) != selected) { continue; }
+                const auto key = cell(variants, i, 1);
+                if (preview.variables.contains(key)) { preview.variables[key] = cell(variants, i, 2); }
+            }
+        }
+        const auto resolved = document::resolveFormulas(preview);
+        const auto fill = [&](QTableWidget* grid, int i, const std::string& expression) {
+            auto* value = grid->item(i, 2);
+            if (!value) {
+                value = new QTableWidgetItem;
+                value->setFlags(value->flags() & ~Qt::ItemIsEditable);
+                value->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+                grid->setItem(i, 2, value);
+            }
+            try {
+                value->setText(expression.empty() ? QString{} : QLocale().toString(resolved.evaluate(expression), 'g', 12));
+                value->setToolTip(value->text());
+            } catch (const std::invalid_argument& error) {
+                value->setText(tr("Check expression"));
+                value->setToolTip(localizedDiagnostic(error.what()));
+            }
+        };
+        for (int i = 0; i < vars->rowCount(); ++i) { fill(vars, i, cell(vars, i, 0)); }
+        for (int i = 0; i < bindings->rowCount(); ++i) { fill(bindings, i, cell(bindings, i, 1)); }
+    };
+    for (auto* grid : {vars, variants, bindings}) {
+        connect(grid, &QTableWidget::cellChanged, &dialog, recalculate);
+        connect(grid->model(), &QAbstractItemModel::rowsRemoved, &dialog, recalculate);
+    }
+    connect(active, &QComboBox::currentTextChanged, &dialog, recalculate);
+    recalculate();
     auto* diagnostic = new QLabel(&dialog);
     diagnostic->setObjectName(QStringLiteral("formulaDiagnostic"));
     diagnostic->setWordWrap(true);
+    diagnostic->setTextFormat(Qt::PlainText);
     layout->addWidget(diagnostic);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
     layout->addWidget(buttons);
