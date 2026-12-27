@@ -86,8 +86,12 @@ struct FeaturePattern {
     geometry::Point3 step{};
     ObjectId path = 0;
     bool reverse = false;
+    std::optional<geometry::CircularPattern> circular;
     bool operator==(const FeaturePattern&) const = default;
 };
+
+// Shared by modeling and drawing so thread callouts follow each instance exactly.
+std::vector<gp_Trsf> featurePlacements(const FeaturePattern& pattern, const TopoDS_Shape& path = {});
 struct MoveFace {
     ObjectId body;
     geometry::FaceReference face;

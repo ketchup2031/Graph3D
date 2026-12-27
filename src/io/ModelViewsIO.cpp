@@ -443,16 +443,18 @@ ModelViews buildModelViews(const ModelSource& source, int bodyId, std::optional<
     }
     model.geometry = snapshot;
     model.threads.clear();
-    const auto addThread = [&](const document::Hole& hole, const geometry::Point3& offset) {
+    const auto addThread = [&](const document::Hole& hole, const gp_Trsf& placement) {
         if (!hole.size.thread) { return; }
         const auto& thread = *hole.size.thread;
         const auto& c = hole.face.center;
         const auto& n = hole.face.outward;
-        const std::array align{-n[1], n[0], n[2]};
+        const auto axis = gp_Vec(n[0], n[1], n[2]).Transformed(placement);
+        const std::array align{-axis.Y(), axis.X(), axis.Z()};
         const auto best = std::ranges::max_element(align, {}, [](double value) { return std::abs(value); });
         const int index = static_cast<int>(best - align.begin());
         const auto& view = baseModelView(model, index);
-        const auto x = c[0] + offset[0], y = c[1] + offset[1], z = c[2] + offset[2];
+        const auto point = gp_Pnt(c[0], c[1], c[2]).Transformed(placement);
+        const auto x = point.X(), y = point.Y(), z = point.Z();
         const auto center = index == 0 ? QPointF(x, z) : index == 1 ? QPointF(y, z) : QPointF(x, y);
         if (model.threads.size() >= 256) { fileError(QStringLiteral("Too many drawing thread callouts.")); }
         model.threads.push_back({index, center - QPointF(view.origin.x, view.origin.y), thread.diameter,
@@ -464,15 +466,9 @@ ModelViews buildModelViews(const ModelSource& source, int bodyId, std::optional<
         if (const auto* pattern = std::get_if<document::FeaturePattern>(&params)) {
             const auto seed = selected.document.effectiveParameters(pattern->seed);
             if (const auto* hole = std::get_if<document::Hole>(&seed)) {
-                if (pattern->path) {
-                    const auto* path = selected.document.find(pattern->path);
-                    for (const auto& offset : geometry::pathArrayOffsets(TopoDS::Wire(path->shape), pattern->count, pattern->reverse)) {
-                        addThread(*hole, offset);
-                    }
-                } else {
-                    for (int i = 1; i < pattern->count; ++i) {
-                        addThread(*hole, {i*pattern->step[0], i*pattern->step[1], i*pattern->step[2]});
-                    }
+                const auto* path = pattern->path ? selected.document.find(pattern->path) : nullptr;
+                for (const auto& placement : document::featurePlacements(*pattern, path ? path->shape : TopoDS_Shape{})) {
+                    addThread(*hole, placement);
                 }
             }
             id = pattern->seed;

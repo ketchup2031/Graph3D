@@ -46,6 +46,7 @@ private:
     void showHome();
     void browse();
     void newProject(bool cube = false, bool sketch = false);
+    void newFlange();
     void newDrawing();
     void createDrawing(drawing::Draft draft);
     void newSpecification();

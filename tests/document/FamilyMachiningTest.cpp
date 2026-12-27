@@ -14,11 +14,15 @@
 #include <TopoDS_Wire.hxx>
 #include <TopoDS.hxx>
 #include <QGuiApplication>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QTemporaryDir>
 
 #include <algorithm>
 #include <cmath>
 #include <iostream>
+#include <limits>
 #include <numbers>
 #include <stdexcept>
 
@@ -143,6 +147,77 @@ void holesAndPatterns(const QTemporaryDir& tmp)
     }
 }
 
+void circularPatterns(const QTemporaryDir& tmp)
+{
+    Document doc;
+    Sketch ring;
+    ring.entities = {Circle{{15, -12}, 50}, Circle{{15, -12}, 20}};
+    const auto disk = doc.addExtrude(doc.addSketch(ring), 15);
+    const auto hole = doc.addHole(disk, {{50, -12, 15}, {0, 0, 1}},
+        {10, 15, true, HoleStyle::Straight, 0, 0, ThreadSize{12, 1.75, 12}});
+    FeaturePattern array{hole, 4};
+    array.circular = CircularPattern{ModelAxis::Z, {15, -12, 0}, 360};
+    const auto pattern = doc.addAdvanced(array);
+    const auto expected = [](int count, double height) {
+        return std::numbers::pi * height * (50*50 - 20*20 - count*5*5);
+    };
+    check(almostEqual(volume(doc.find(pattern)->shape), expected(4, 15)), "full circle repeated the seed or missed a hole");
+    check(!doc.find(hole)->visible && doc.find(pattern)->visible, "pattern visibility");
+    const auto file = tmp.filePath("circle.graph3d");
+    io::saveProject(file, doc);
+    const auto source = io::openModelSource(file);
+    check(std::get<FeaturePattern>(source.document.effectiveParameters(pattern)) == array, "circular parameters lost");
+    const auto views = io::buildModelViews(source, pattern, {}, {297, 210});
+    check(views.threads.size() == 4, "missing circular thread notes");
+    for (const auto& pos : {QPointF(35,0), QPointF(0,35), QPointF(-35,0), QPointF(0,-35)}) {
+        check(std::ranges::any_of(views.threads, [&](const auto& t) {
+            return t.view == 2 && almostEqual(t.center.x(), pos.x()) && almostEqual(t.center.y(), pos.y());
+        }), "thread callout did not rotate about the offset axis");
+    }
+    const auto revision = doc.revision();
+    for (const auto invalidSweep : {0., 361., -361., std::numeric_limits<double>::quiet_NaN()}) {
+        auto bad = array;
+        bad.circular->sweep = invalidSweep;
+        bool rejected = false;
+        try { doc.addAdvanced(bad); } catch (const std::invalid_argument&) { rejected = true; }
+        check(rejected && doc.revision() == revision, "invalid rotation committed");
+    }
+    array.count = 3;
+    array.circular->sweep = -180;
+    check(doc.editAdvanced(pattern, array), "failed to edit circle");
+    check(almostEqual(volume(doc.find(pattern)->shape), expected(3, 15)), "partial sweep has wrong count");
+    const auto placements = featurePlacements(array);
+    check(gp_Pnt(50, -12, 0).Transformed(placements[0]).Distance(gp_Pnt(15, -47, 0)) < 1.e-6
+        && gp_Pnt(50, -12, 0).Transformed(placements[1]).Distance(gp_Pnt(-20, -12, 0)) < 1.e-6,
+        "signed partial sweep must include both ends");
+    check(doc.undo() && almostEqual(volume(doc.find(pattern)->shape), expected(4, 15)), "pattern undo failed");
+    check(doc.redo() && almostEqual(volume(doc.find(pattern)->shape), expected(3, 15)), "pattern redo failed");
+    Configuration config;
+    config.variables = {{"n", "6"}, {"angle", "360"}, {"t", "20"}};
+    config.bindings = {{pattern, {{"count", "n"}, {"angle", "angle"}}}, {disk, {{"distance", "t"}}}};
+    check(doc.setConfiguration(config) && almostEqual(volume(doc.find(pattern)->shape), expected(6, 20)),
+          "pattern formula or support rebasing failed");
+    const auto restored = io::decodeProject(io::encodeProject(doc, file), file);
+    check(almostEqual(volume(restored.find(pattern)->shape), expected(6, 20)), "formula circle not preserved");
+
+    auto root = QJsonDocument::fromJson(io::encodeProject(doc, file)).object();
+    check(root["version"].toInt() == 16, "circular patterns need version 16");
+    const auto rejects = [&](QJsonObject changed) {
+        try { io::decodeProject(QJsonDocument(changed).toJson(), file); }
+        catch (const std::exception&) { return true; }
+        return false;
+    };
+    auto old = root;
+    old["version"] = 15;
+    check(rejects(old), "old format accepted a circular array");
+    auto objects = root["objects"].toArray();
+    auto last = objects.last().toObject();
+    last["step"] = QJsonArray{1, 0, 0};
+    objects[objects.size()-1] = last;
+    root["objects"] = objects;
+    check(rejects(root), "ambiguous pattern accepted");
+}
+
 void directEdits(const QTemporaryDir& tmp)
 {
     const auto box = BRepPrimAPI_MakeBox(70, 50, 20).Shape();
@@ -218,6 +293,7 @@ int main(int argc, char** argv)
         }
         family(tmp);
         holesAndPatterns(tmp);
+        circularPatterns(tmp);
         directEdits(tmp);
         tangentChain();
     } catch (const std::exception& error) {

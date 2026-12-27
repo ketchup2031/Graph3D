@@ -133,6 +133,32 @@ void scenario(const QString& program)
     client.call("new_model");
     client.call("open_model", {{"path", "flange.graph3d"}});
     measure(125663.7061, 20);
+    client.call("new_model");
+    client.call("apply_operations", {{"operations", QJsonArray{
+        QJsonObject{{"op", "sketch"}, {"plane", "XY"}, {"entities", QJsonArray{circle(0,0,50), circle(0,0,20)}}},
+        QJsonObject{{"op", "extrude"}, {"sketch", 1}, {"distance_mm", 15}},
+        QJsonObject{{"op", "hole"}, {"body", 2}, {"center_mm", QJsonArray{35,0,15}},
+                    {"outward", QJsonArray{0,0,1}}, {"diameter_mm", 10}},
+        QJsonObject{{"op", "circular_pattern"}, {"seed", 3}, {"count", 4}, {"axis", "Z"},
+                    {"origin_mm", QJsonArray{0,0,0}}, {"angle_deg", 360}}
+    }}});
+    const auto checkPattern = [&](int count, double volume) {
+        const auto row = client.call("inspect_model").value("operations").toArray().last().toObject();
+        check(row.value("operation") == "circular_pattern" && row.value("count") == count && row.value("seed") == 3,
+              "MCP did not report the circular pattern");
+        const auto report = client.call("measure_body", {{"body", 4}});
+        check(report.value("solid_count") == 1 && std::abs(report.value("volume_mm3").toDouble() - volume) < 0.01,
+              "MCP circular pattern geometry mismatch");
+    };
+    checkPattern(4, 94247.7796);
+    auto change = QJsonObject{{"op", "edit_circular_pattern"}, {"id", 4}, {"count", 6}, {"axis", "Z"},
+        {"origin_mm", QJsonArray{0,0,0}}, {"angle_deg", -360}};
+    client.call("apply_operations", {{"operations", QJsonArray{change}}});
+    checkPattern(6, 91891.5851);
+    change["angle_deg"] = 0;
+    client.call("apply_operations", {{"operations", QJsonArray{
+        QJsonObject{{"op", "edit_extrude"}, {"id", 2}, {"distance_mm", 20}}, change}}}, true);
+    checkPattern(6, 91891.5851);
     client.stop();
 }
 

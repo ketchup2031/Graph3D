@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(Graph3D VERSION 0.4.0 LANGUAGES CXX)
+project(Graph3D VERSION 0.5.0 LANGUAGES CXX)
 
 find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Network)
 if(Qt6_VERSION VERSION_GREATER_EQUAL 7)
@@ -35,7 +35,7 @@ target_include_directories(graph3d_geometry PUBLIC src)
 target_include_directories(graph3d_geometry SYSTEM PUBLIC "${OpenCASCADE_INCLUDE_DIR}")
 target_link_libraries(graph3d_geometry PUBLIC TKBRep TKMath TKernel PRIVATE TKPrim TKTopAlgo TKBO TKFillet TKShHealing TKG3d TKOffset TKGeomBase TKGeomAlgo)
 
-add_library(graph3d_document STATIC src/document/Document.cpp src/document/Formula.cpp src/document/Configuration.cpp src/document/MaterialsAnnotations.cpp)
+add_library(graph3d_document STATIC src/document/Document.cpp src/document/Flange.cpp src/document/Formula.cpp src/document/Configuration.cpp src/document/MaterialsAnnotations.cpp)
 set_target_properties(graph3d_document PROPERTIES CXX_EXTENSIONS OFF)
 target_link_libraries(graph3d_document PUBLIC graph3d_geometry)
 
@@ -75,7 +75,7 @@ target_link_libraries(graph3d_model_tools PUBLIC graph3d_document PRIVATE graph3
 add_library(graph3d_ui STATIC src/gui/DocumentWindow.cpp src/gui/DocumentWindow.h src/gui/MainWindow.cpp src/gui/SketchEditor.cpp
     src/gui/AiChatDock.cpp src/gui/AiChatDock.h src/ai/ChatPlan.cpp
     src/gui/SketchEditor.h src/gui/PropertyPanel.cpp src/gui/PropertyPanel.h src/gui/DrawingDialog.cpp
-    src/gui/TransformEditor.cpp src/gui/AdvancedDialog.cpp
+    src/gui/TransformEditor.cpp src/gui/AdvancedDialog.cpp src/gui/FlangeDialog.cpp
     src/gui/AssemblyDialog.cpp src/gui/AssemblyMotion.cpp src/gui/FastenerDialog.cpp src/gui/SpecificationWindow.cpp src/gui/SheetMetalDialog.cpp
     src/gui/SurfaceAnnotationDialog.cpp
     src/gui/SpecificationWindow.h
@@ -87,7 +87,8 @@ add_library(graph3d_ui STATIC src/gui/DocumentWindow.cpp src/gui/DocumentWindow.
     src/viewport/Viewport.cpp
     src/viewport/Viewport.h)
 qt_add_resources(graph3d_ui start_examples PREFIX "/" FILES
-    examples/flange.graph3d examples/stepped-bushing.graph3d examples/angle-bracket.graph3d)
+    examples/flange.graph3d examples/stepped-bushing.graph3d examples/angle-bracket.graph3d
+    examples/parametric-flange.graph3d examples/bushing-family.graph3d)
 qt_add_resources(graph3d_ui interface_language PREFIX "/" FILES
     resources/translations/ru.json resources/translations/de.json resources/translations/es.json)
 set_target_properties(graph3d_ui PROPERTIES AUTOMOC ON CXX_EXTENSIONS OFF)
@@ -206,6 +207,12 @@ if(BUILD_TESTING)
     target_link_libraries(drawing_test PRIVATE graph3d_drawing graph3d_io TKTopAlgo)
     add_test(NAME drawing COMMAND drawing_test "${CMAKE_CURRENT_SOURCE_DIR}/examples")
     set_tests_properties(drawing PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+    add_executable(flange_test tests/document/FlangeTest.cpp)
+    set_target_properties(flange_test PROPERTIES CXX_EXTENSIONS OFF)
+    target_link_libraries(flange_test PRIVATE graph3d_io TKTopAlgo)
+    add_test(NAME parametric_flange COMMAND flange_test "${CMAKE_CURRENT_SOURCE_DIR}/examples/parametric-flange.graph3d")
+    set_tests_properties(parametric_flange PROPERTIES TIMEOUT 90)
 
     add_executable(family_machining_test tests/document/FamilyMachiningTest.cpp)
     set_target_properties(family_machining_test PROPERTIES CXX_EXTENSIONS OFF)

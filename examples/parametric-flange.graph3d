@@ -1,0 +1,169 @@
+{
+  "format": "Graph3D",
+  "version": 16,
+  "unit": "mm",
+  "configuration": {
+    "variables": {
+      "outer": "100",
+      "bore": "40",
+      "thickness": "15",
+      "pcd": "70",
+      "hole": "10",
+      "count": "4"
+    },
+    "variants": {
+      "H15-N4": {
+        "thickness": "15",
+        "count": "4"
+      },
+      "H20-N4": {
+        "thickness": "20",
+        "count": "4"
+      },
+      "H20-N6": {
+        "thickness": "20",
+        "count": "6"
+      }
+    },
+    "active": "",
+    "bindings": {
+      "1": {
+        "dimension.1": "outer"
+      },
+      "2": {
+        "distance": "thickness"
+      },
+      "3": {
+        "diameter": "bore"
+      },
+      "4": {
+        "diameter": "hole",
+        "centerX": "pcd / 2"
+      },
+      "5": {
+        "count": "count"
+      }
+    }
+  },
+  "objects": [
+    {
+      "id": 1,
+      "type": "sketch",
+      "visible": false,
+      "plane": "XY",
+      "entities": [
+        {
+          "type": "circle",
+          "center": [
+            0,
+            0
+          ],
+          "radius": 50
+        }
+      ],
+      "constraints": [
+        {
+          "kind": "diameter",
+          "first": [
+            0,
+            0
+          ],
+          "second": [
+            0,
+            0
+          ],
+          "value": 100
+        },
+        {
+          "kind": "fix-point",
+          "first": [
+            0,
+            0
+          ],
+          "second": [
+            0,
+            0
+          ],
+          "value": 0,
+          "fixed": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "extrude",
+      "visible": false,
+      "profile": 1,
+      "distance": 15
+    },
+    {
+      "id": 3,
+      "type": "hole",
+      "visible": false,
+      "body": 2,
+      "center": [
+        0,
+        0,
+        0
+      ],
+      "outward": [
+        0,
+        0,
+        -1
+      ],
+      "diameter": 40,
+      "depth": 15,
+      "through": true
+    },
+    {
+      "id": 4,
+      "type": "hole",
+      "visible": false,
+      "body": 3,
+      "center": [
+        35,
+        0,
+        0
+      ],
+      "outward": [
+        0,
+        0,
+        -1
+      ],
+      "diameter": 10,
+      "depth": 15,
+      "through": true
+    },
+    {
+      "id": 5,
+      "type": "feature-pattern",
+      "visible": true,
+      "seed": 4,
+      "count": 4,
+      "circular": {
+        "axis": "Z",
+        "origin": [
+          0,
+          0,
+          0
+        ],
+        "sweep": 360
+      },
+      "densityKgM3": 7850,
+      "properties": {
+        "designation": "G3D.05.001",
+        "name": "Фланец монтажный",
+        "material": "Carbon steel",
+        "note": "",
+        "color": [
+          0.18,
+          0.43,
+          0.87
+        ]
+      }
+    }
+  ]
+}

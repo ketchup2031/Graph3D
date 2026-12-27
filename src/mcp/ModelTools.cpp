@@ -87,6 +87,8 @@ const QJsonArray& definitions()
         const auto distance = number(-100000, 100000);
         const auto angle = number(-360, 360);
         const auto axis = choices({"U", "V"});
+        const auto modelAxis = choices({"X", "Y", "Z"});
+        const auto instances = number(2, geom::maxArrayInstances, "integer");
         const QJsonObject actions{{"oneOf", QJsonArray{
             typed("sketch", {{"plane", choices({"XY", "XZ", "YZ"})}, {"entities", array(entity, 1, 128)}},
                   {"plane", "entities"}, "op"),
@@ -98,6 +100,10 @@ const QJsonArray& definitions()
             typed("hole", {{"body", id}, {"center_mm", point3}, {"outward", unit},
                            {"diameter_mm", size}, {"depth_mm", size}},
                   {"body", "center_mm", "outward", "diameter_mm"}, "op"),
+            typed("circular_pattern", {{"seed", id}, {"count", instances}, {"axis", modelAxis},
+                  {"origin_mm", point3}, {"angle_deg", angle}}, {"seed", "count", "axis", "origin_mm", "angle_deg"}, "op"),
+            typed("edit_circular_pattern", {{"id", id}, {"count", instances}, {"axis", modelAxis},
+                  {"origin_mm", point3}, {"angle_deg", angle}}, {"id", "count", "axis", "origin_mm", "angle_deg"}, "op"),
             typed("edit_extrude", {{"id", id}, {"distance_mm", distance}}, {"id", "distance_mm"}, "op"),
             typed("edit_revolve", {{"id", id}, {"axis", axis}, {"offset_mm", coordinate}, {"angle_deg", angle}},
                   {"id", "axis", "offset_mm", "angle_deg"}, "op"),
@@ -119,7 +125,9 @@ const QJsonArray& definitions()
             tool("inspect_model", "List operations, parameters, diagnostics, the next ID and recent changes.", schema({}, {}), true),
             tool("apply_operations", "Apply an atomic batch in order. Units are mm and degrees. Newly created objects use sequential "
                 "IDs from inspect_model.next_id. For holes, omit depth_mm to drill through; use a planar face normal and a point "
-                "on that face. Sketch and constraint indices start at zero.",
+                "on that face. For circular_pattern, seed is one feature (e.g. a hole), count includes it and the signed "
+                "angle in degrees spans the array about a line parallel to X, Y or Z through origin_mm. "
+                "A full turn does not repeat the endpoint. Sketch and constraint indices start at zero.",
                 schema({{"operations", array(actions, 1, 32)}}, {"operations"}), false, true),
             tool("planar_faces", "List planar face reference points and outward normals for a solid.", body, true),
             tool("measure_body", "Report bounding box, solid count and volume in cubic millimetres.", body, true),
@@ -288,6 +296,27 @@ int perform(cad::Document& model, const QJsonObject& args)
         return model.addHole(args.value("body").toInt(), {point3(args.value("center_mm")), point3(args.value("outward"))},
                              holeSize(args));
     }
+    if (op == "circular_pattern" || op == "edit_circular_pattern") {
+        const auto direction = args.value("axis");
+        const auto rotationAxis = direction == "X" ? geom::ModelAxis::X
+            : direction == "Y" ? geom::ModelAxis::Y : geom::ModelAxis::Z;
+        const geom::CircularPattern circle{rotationAxis, point3(args.value("origin_mm")), angle};
+        const auto count = args.value("count").toInt();
+        if (op == "circular_pattern") {
+            return model.addAdvanced(cad::FeaturePattern{args.value("seed").toInt(), count, {}, 0, false, circle});
+        }
+        auto pattern = parameters<cad::FeaturePattern>(model, id);
+        if (!pattern.circular) { reject("Select an existing circular operation pattern."); }
+        if (pattern.count != count) { requireLiteral("count"); }
+        if (pattern.circular->sweep != angle) { requireLiteral("angle"); }
+        for (int i = 0; i < 3; ++i) {
+            if (pattern.circular->origin[i] != circle.origin[i]) { requireLiteral(std::string("origin") + "XYZ"[i]); }
+        }
+        pattern.count = count;
+        pattern.circular = circle;
+        model.editAdvanced(id, pattern);
+        return id;
+    }
     if (op == "edit_extrude") {
         requireLiteral("distance");
         model.editExtrude(id, distance);
@@ -392,6 +421,23 @@ QJsonObject operation(const cad::Object& entry)
         result.insert("outward", pointJson(value->face.outward));
         result.insert("diameter_mm", value->size.diameter);
         if (!value->size.through) { result.insert("depth_mm", value->size.depth); }
+    } else if (const auto* pattern = std::get_if<cad::FeaturePattern>(&entry.parameters)) {
+        result.insert("seed", pattern->seed);
+        result.insert("count", pattern->count);
+        if (pattern->circular) {
+            const auto& circle = *pattern->circular;
+            result.insert("operation", "circular_pattern");
+            result.insert("axis", circle.axis == geom::ModelAxis::X ? "X" : circle.axis == geom::ModelAxis::Y ? "Y" : "Z");
+            result.insert("angle_deg", circle.sweep);
+            result.insert("origin_mm", pointJson(circle.origin));
+        } else if (pattern->path) {
+            result.insert("operation", "path_pattern");
+            result.insert("path", pattern->path);
+            result.insert("reverse", pattern->reverse);
+        } else {
+            result.insert("operation", "linear_pattern");
+            result.insert("step_mm", pointJson(pattern->step));
+        }
     } else {
         result.insert("operation", "other");
     }

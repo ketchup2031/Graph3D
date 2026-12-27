@@ -47,6 +47,8 @@ private:
     void showStartPage();
     bool showWorkspace();
     bool newProject();
+    void newFlange();
+    bool initializeFlange(document::Document prepared);
     void showMouseControls();
     void showAiChat();
     void showDraft(const QString& path = {});
@@ -132,6 +134,7 @@ private:
     QAction* startPageAction_ = nullptr;
     QAction* openAction_ = nullptr;
     QAction* newScene_ = nullptr;
+    QAction* newFlange_ = nullptr;
     QAction* undo_ = nullptr;
     QAction* redo_ = nullptr;
     QAction* editSketch_ = nullptr;

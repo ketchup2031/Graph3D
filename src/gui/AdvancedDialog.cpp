@@ -311,25 +311,73 @@ std::optional<document::Parameters> advancedParameters(QWidget* parent, const QS
     }
     if (const auto* p = std::get_if<document::FeaturePattern>(&initial)) {
         auto* source = new QComboBox(&dialog);
+        source->setObjectName(QStringLiteral("patternMode"));
         source->addItem(tr("Linear step"), 0);
+        source->addItem(tr("Circular pattern"), -1);
         for (const auto& object : document.objects()) {
             const auto* sketch = std::get_if<geometry::Sketch>(&object.parameters);
             if (sketch && sketch->trajectory && (!editing || object.id < editing)) {
                 source->addItem(tr("Path sketch #%1").arg(object.id), object.id);
             }
         }
-        source->setCurrentIndex(std::max(0, source->findData(p->path)));
-        dialog.form->addRow(tr("Path source"), source);
+        source->setCurrentIndex(std::max(0, source->findData(p->circular ? -1 : p->path)));
+        dialog.form->addRow(tr("Pattern type"), source);
         auto* count = dialog.number(tr("Instances (including seed)"), p->count, 2, geometry::maxArrayInstances);
+        count->setObjectName(QStringLiteral("patternCount"));
         count->setDecimals(0);
-        const auto step = dialog.triple(tr("Step (mm)"), p->step);
+        const auto stepRow = dialog.form->rowCount();
+        const auto step = dialog.triple(tr("Step (mm)"), p->circular || p->path ? geometry::Point3{20, 0, 0} : p->step);
         auto* reverse = new QCheckBox(tr("Reverse path direction"), &dialog);
         reverse->setChecked(p->reverse);
         dialog.form->addRow(reverse);
+        const auto circle = p->circular.value_or(geometry::CircularPattern{});
+        auto* axis = new QComboBox(&dialog);
+        axis->setObjectName(QStringLiteral("patternAxis"));
+        axis->addItems({QStringLiteral("X"), QStringLiteral("Y"), QStringLiteral("Z")});
+        axis->setCurrentIndex(static_cast<int>(circle.axis));
+        dialog.form->addRow(tr("Rotation axis"), axis);
+        auto* sweep = dialog.number(tr("Sweep angle (°)"), circle.sweep, -360, 360);
+        sweep->setObjectName(QStringLiteral("patternSweep"));
+        const auto originRow = dialog.form->rowCount();
+        const auto origin = dialog.triple(tr("Point on axis (mm)"), circle.origin);
+        auto* pitch = new QLabel(&dialog);
+        pitch->setWordWrap(true);
+        pitch->setObjectName(QStringLiteral("patternPitch"));
+        dialog.form->addRow(pitch);
+        const auto updateFields = [=, form = dialog.form] {
+            const auto mode = source->currentData().toInt();
+            form->setRowVisible(axis, mode < 0);
+            form->setRowVisible(sweep, mode < 0);
+            form->setRowVisible(pitch, mode < 0);
+            form->setRowVisible(reverse, mode > 0);
+            for (int i = 0; i < 3; ++i) {
+                form->setRowVisible(stepRow + i, mode == 0);
+                form->setRowVisible(originRow + i, mode < 0 && axis->currentIndex() != i);
+            }
+            const auto intervals = count->value() - (std::abs(sweep->value()) == 360 ? 0 : 1);
+            pitch->setText(tr("Angular spacing %1°. A full turn skips the repeated endpoint.")
+                .arg(QLocale().toString(sweep->value() / intervals, 'g', 6)));
+        };
+        QObject::connect(source, &QComboBox::currentIndexChanged, &dialog, updateFields);
+        QObject::connect(axis, &QComboBox::currentIndexChanged, &dialog, updateFields);
+        QObject::connect(sweep, &QDoubleSpinBox::valueChanged, &dialog, updateFields);
+        QObject::connect(count, &QDoubleSpinBox::valueChanged, &dialog, updateFields);
+        updateFields();
         return dialog.run([=]() -> document::Parameters {
-            const int path = source->currentData().toInt();
-            return document::FeaturePattern{p->seed, static_cast<int>(count->value()),
-                path ? geometry::Point3{} : step(), path, path && reverse->isChecked()};
+            const int mode = source->currentData().toInt();
+            document::FeaturePattern pattern{p->seed, static_cast<int>(count->value())};
+            if (mode < 0) {
+                pattern.circular = geometry::CircularPattern{
+                    static_cast<geometry::ModelAxis>(axis->currentIndex()), origin(), sweep->value()};
+                geometry::circularPlacements(*pattern.circular, pattern.count);
+            } else if (mode > 0) {
+                pattern.path = mode;
+                pattern.reverse = reverse->isChecked();
+            } else {
+                pattern.step = step();
+                document::featurePlacements(pattern);
+            }
+            return pattern;
         });
     }
     if (const auto* p = std::get_if<document::MoveFace>(&initial)) {

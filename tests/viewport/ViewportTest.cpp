@@ -704,6 +704,58 @@ private slots:
         QCOMPARE(saved->accessibleName(), QStringLiteral("welcome-project.graph3d"));
     }
 
+    void parametricFlangeWorkflow()
+    {
+        using namespace graph3d;
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        DocumentWindow window(nullptr, directory.filePath("recovery"));
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        auto* tabs = window.findChild<QTabWidget*>("documentTabs");
+        auto* start = window.findChild<QPushButton*>("startFlange");
+        QVERIFY(start && tabs && tabs->count() == 1);
+        QTimer::singleShot(0, &window, [] {
+            if (auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget())) { dialog->reject(); }
+        });
+        start->click();
+        QCOMPARE(tabs->count(), 1);
+        bool checked = false;
+        QTimer::singleShot(0, &window, [&] {
+            auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!dialog) { return; }
+            auto* buttons = dialog->findChild<QDialogButtonBox*>();
+            auto* count = dialog->findChild<QSpinBox*>("flangeCount");
+            auto* height = dialog->findChild<QDoubleSpinBox*>("flangeThickness");
+            auto* metrics = dialog->findChild<QLabel*>("flangeCheck");
+            if (!buttons || !count || !height || !metrics) { dialog->reject(); return; }
+            auto* build = buttons->button(QDialogButtonBox::Ok);
+            count->setValue(30);
+            const bool blocked = !build->isEnabled();
+            count->setValue(6);
+            height->setValue(20);
+            checked = blocked && build->isEnabled() && metrics->text().contains("60°");
+            if (!checked) { dialog->reject(); return; }
+            QTimer::singleShot(15000, dialog, &QDialog::reject);
+            build->click();
+        });
+        start->click();
+        QVERIFY(checked);
+        QCOMPARE(tabs->count(), 2);
+        auto* model = qobject_cast<MainWindow*>(tabs->currentWidget());
+        QVERIFY(model && model->isWindowModified());
+        auto* tree = model->findChild<QTreeWidget*>("modelTree");
+        QVERIFY(tree && tree->currentItem() && tree->currentItem()->text(0).startsWith("Circular pattern"));
+        QVERIFY(tree->currentItem()->text(1).contains("6 instances"));
+        model->findChild<QAction*>("undoDocument")->trigger();
+        QCOMPARE(tree->topLevelItemCount(), 0);
+        QVERIFY(!model->isWindowModified());
+        model->findChild<QAction*>("redoDocument")->trigger();
+        QCOMPARE(tree->topLevelItemCount(), 1);
+        model->findChild<QAction*>("undoDocument")->trigger();
+        QVERIFY(window.close());
+    }
+
     void drawingFontWorkflow()
     {
         using namespace graph3d;

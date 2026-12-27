@@ -66,6 +66,29 @@ TopoDS_Shape makeArray(const TopoDS_Shape& body, int count, TransformAt transfor
 
 }  // namespace
 
+std::vector<gp_Trsf> circularPlacements(const CircularPattern& pattern, int count)
+{
+    if (count < 2 || count > maxArrayInstances) {
+        throw std::invalid_argument("Use 2 to 100 pattern instances.");
+    }
+    const auto sweep = pattern.sweep;
+    if (!std::isfinite(sweep) || std::abs(sweep) < 1.e-6 || std::abs(sweep) > 360) {
+        throw std::invalid_argument("Enter a nonzero sweep between -360 and 360 degrees.");
+    }
+    const auto& p = pattern.origin;
+    for (const auto coordinate : p) {
+        if (!std::isfinite(coordinate) || std::abs(coordinate) > 1.e8) {
+            throw std::invalid_argument("Enter a valid point on the rotation axis.");
+        }
+    }
+    const gp_Ax1 axis(gp_Pnt(p[0], p[1], p[2]), direction(pattern.axis));
+    const auto intervals = std::abs(sweep) == 360 ? count : count - 1;
+    const auto step = (sweep / intervals) * std::numbers::pi / 180;
+    std::vector<gp_Trsf> placements(count - 1);
+    for (int i = 1; i < count; ++i) { placements[i - 1].SetRotation(axis, i * step); }
+    return placements;
+}
+
 TopoDS_Shape transformBody(const TopoDS_Shape& body, const BodyTransform& parameters)
 {
     if (body.IsNull() || !TopExp_Explorer(body, TopAbs_SOLID).More()) {
@@ -88,13 +111,8 @@ TopoDS_Shape transformBody(const TopoDS_Shape& body, const BodyTransform& parame
             if (!std::isfinite(operation.sweep) || operation.sweep <= 0 || operation.sweep > 360) {
                 throw std::invalid_argument("Enter a sweep greater than 0 and up to 360 degrees.");
             }
-            const gp_Ax1 axis(gp::Origin(), direction(operation.axis));
-            return makeArray(body, operation.count, [&](int i) {
-                const int intervals = operation.sweep == 360 ? operation.count : operation.count - 1;
-                gp_Trsf rotate;
-                rotate.SetRotation(axis, i * (operation.sweep / intervals) * std::numbers::pi / 180);
-                return rotate;
-            });
+            const auto transforms = circularPlacements({operation.axis, {}, operation.sweep}, operation.count);
+            return makeArray(body, operation.count, [&](int i) { return transforms[i - 1]; });
         } else {
             if (!std::isfinite(2 * operation.offset)) {
                 throw std::invalid_argument("Enter a finite mirror plane offset.");

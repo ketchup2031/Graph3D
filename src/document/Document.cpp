@@ -175,6 +175,9 @@ void validateAdvancedInputs(const std::vector<Object>& state, const Parameters& 
         [&](const DraftAngle& p) { requireBody(prior(p.body)); },
         [&](const FeaturePattern& p) {
             if (!featureBase(prior(p.seed).parameters)) { throw std::invalid_argument("Select an individual operation as the pattern seed."); }
+            if ((p.circular && (p.path || p.step != geometry::Point3{})) || (p.reverse && !p.path)) {
+                throw std::invalid_argument("Select just one operation pattern mode.");
+            }
             if (p.path && (!requireSketch(prior(p.path)).trajectory || p.step != geometry::Point3{})) {
                 throw std::invalid_argument("Select a finished trajectory sketch.");
             }
@@ -196,7 +199,8 @@ std::vector<geometry::PlacedBody> placedBodies(const std::vector<Object>& state,
     return bodies;
 }
 
-TopoDS_Shape evaluate(const std::vector<Object>& state, const Parameters& parameters, TopoDS_Shape& preview)
+TopoDS_Shape evaluate(const std::vector<Object>& state, const Parameters& parameters, TopoDS_Shape& preview,
+                      const Configuration& config, const FormulaValues& values)
 {
     return std::visit(Visit{
         [](const Primitive& p) -> TopoDS_Shape { return geometry::makePrimitive(p.kind, p.x, p.y); },
@@ -265,23 +269,28 @@ TopoDS_Shape evaluate(const std::vector<Object>& state, const Parameters& parame
             edges.insert(edges.begin(), p.edge);
             return geometry::treatEdges(objectAt(state, p.body).shape, edges, p.kind, p.size, p.followTangency, p.endRadius);
         },
-        [&state](const FeaturePattern& p) {
+        [&state, &config, &values](const FeaturePattern& p) {
             const auto& seed = objectAt(state, p.seed);
             const auto& base = objectAt(state, featureBase(seed.parameters));
-            if (p.count < 2 || p.count > geometry::maxArrayInstances) {
-                throw std::invalid_argument("Use 2 to 100 pattern instances.");
-            }
-            std::vector<geometry::Point3> offsets;
-            if (p.path) {
-                offsets = geometry::pathArrayOffsets(TopoDS::Wire(objectAt(state, p.path).shape), p.count, p.reverse);
-            } else {
-                if (!std::isfinite(std::hypot(p.step[0], p.step[1], p.step[2]))
-                    || std::hypot(p.step[0], p.step[1], p.step[2]) < 1.e-6) {
-                    throw std::invalid_argument("Enter a nonzero pattern step.");
+            const auto placements = featurePlacements(p, p.path ? objectAt(state, p.path).shape : TopoDS_Shape{});
+            if (p.circular && std::holds_alternative<Hole>(seed.parameters)) {
+                // Re-drill each copy. A translated volume would allow partial holes at
+                // the perimeter and would stop short on a thicker region of the part.
+                const auto binding = config.bindings.find(seed.id);
+                const auto definition = binding == config.bindings.end() ? std::get<Hole>(seed.parameters)
+                    : std::get<Hole>(applyBindings(seed.parameters, binding->second, values));
+                const auto& c = definition.face.center;
+                const auto& n = definition.face.outward;
+                auto result = seed.shape;
+                for (const auto& placement : placements) {
+                    const auto point = gp_Pnt(c[0], c[1], c[2]).Transformed(placement);
+                    const auto normal = gp_Vec(n[0], n[1], n[2]).Transformed(placement);
+                    result = geometry::drillHole(result,
+                        {{point.X(), point.Y(), point.Z()}, {normal.X(), normal.Y(), normal.Z()}}, definition.size);
                 }
-                for (int i = 1; i < p.count; ++i) { offsets.push_back({i*p.step[0], i*p.step[1], i*p.step[2]}); }
+                return result;
             }
-            return geometry::patternFeature(base.shape, seed.shape, offsets);
+            return geometry::patternFeature(base.shape, seed.shape, placements);
         },
         [&state](const MoveFace& p) { return geometry::movePlanarFace(objectAt(state, p.body).shape, p.face, p.distance); },
         [&state](const RemoveBlend& p) { return geometry::removeBlend(objectAt(state, p.body).shape, p.face); },
@@ -329,6 +338,36 @@ TopoDS_Shape evaluate(const std::vector<Object>& state, const Parameters& parame
 }
 
 }  // namespace
+
+std::vector<gp_Trsf> featurePlacements(const FeaturePattern& pattern, const TopoDS_Shape& path)
+{
+    if (pattern.count < 2 || pattern.count > geometry::maxArrayInstances) {
+        throw std::invalid_argument("Use 2 to 100 pattern instances.");
+    }
+    if (pattern.circular) {
+        return geometry::circularPlacements(*pattern.circular, pattern.count);
+    }
+    std::vector<geometry::Point3> offsets;
+    if (pattern.path) {
+        if (path.IsNull() || path.ShapeType() != TopAbs_WIRE) {
+            throw std::invalid_argument("Select a finished trajectory sketch.");
+        }
+        offsets = geometry::pathArrayOffsets(TopoDS::Wire(path), pattern.count, pattern.reverse);
+    } else {
+        const auto& step = pattern.step;
+        for (int i = 1; i < pattern.count; ++i) { offsets.push_back({i*step[0], i*step[1], i*step[2]}); }
+    }
+    std::vector<gp_Trsf> placements;
+    placements.reserve(offsets.size());
+    for (const auto& offset : offsets) {
+        const auto distance = std::hypot(offset[0], offset[1], offset[2]);
+        if (!std::isfinite(distance) || distance <= 1.e-6) {
+            throw std::invalid_argument("Enter a nonzero pattern step.");
+        }
+        placements.emplace_back().SetTranslation(gp_Vec(offset[0], offset[1], offset[2]));
+    }
+    return placements;
+}
 
 bool isBody(const Parameters& parameters)
 {
@@ -1056,6 +1095,19 @@ bool Document::editAssembly(ObjectId id, Assembly assembly)
 void Document::rebuild(State& state, std::size_t first, bool all)
     const
 {
+    // An editable feature must not silently lose a bound field when its mode
+    // changes. Such a document could be saved but would fail to open again.
+    if (first < state.size()) {
+        const auto id = state[first].id;
+        if (const auto fields = configuration_.bindings.find(id); fields != configuration_.bindings.end()) {
+            const auto available = formulaFields(state[first].parameters);
+            for (const auto& [key, expression] : fields->second) {
+                if (std::ranges::find(available, key) == available.end()) {
+                    throw std::invalid_argument("Remove the formula before changing this operation type.");
+                }
+            }
+        }
+    }
     rebuildConfigured(state, first, all, configuration_, &objects_);
 }
 
@@ -1108,7 +1160,21 @@ void Document::rebuildConfigured(State& state, std::size_t first, bool all, cons
                 if (auto* hole = std::get_if<Hole>(&parameters)) {
                     const auto* old = std::get_if<Hole>(&prior.parameters);
                     if (old && old->body == hole->body && old->face == hole->face && sourceChanged(hole->body)) {
-                        hole->face = rebaseFace(hole->body, hole->face);
+                        const auto fields = config.bindings.find(object.id);
+                        const bool positioned = fields != config.bindings.end() && (fields->second.contains("centerX")
+                            || fields->second.contains("centerY") || fields->second.contains("centerZ"));
+                        if (positioned) {
+                            // Diameter and bolt circle can change together. Test the requested point on the
+                            // rebuilt plane before trying to project the old, possibly out-of-bounds point.
+                            const auto target = std::get<Hole>(applyBindings(parameters, fields->second, formulaValues));
+                            try {
+                                geometry::resolveExactPlanarFace(state[hole->body - 1].shape, target.face);
+                            } catch (const std::invalid_argument&) {
+                                hole->face = rebaseFace(hole->body, hole->face);
+                            }
+                        } else {
+                            hole->face = rebaseFace(hole->body, hole->face);
+                        }
                     }
                 } else if (auto* treatment = std::get_if<EdgeTreatment>(&parameters)) {
                     const auto* old = std::get_if<EdgeTreatment>(&prior.parameters);
@@ -1124,9 +1190,9 @@ void Document::rebuildConfigured(State& state, std::size_t first, bool all, cons
                 }
             }
             if (const auto binding = config.bindings.find(object.id); binding != config.bindings.end()) {
-                object.shape = evaluate(state, applyBindings(parameters, binding->second, formulaValues), object.preview);
+                object.shape = evaluate(state, applyBindings(parameters, binding->second, formulaValues), object.preview, config, formulaValues);
             } else {
-                object.shape = evaluate(state, parameters, object.preview);
+                object.shape = evaluate(state, parameters, object.preview, config, formulaValues);
             }
             object.parameters = std::move(parameters);
         } catch (const Standard_Failure& error) {

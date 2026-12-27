@@ -34,6 +34,8 @@ QString label(const QString& operation)
     if (operation == "extrude") { return tr("Extrusion"); }
     if (operation == "revolve") { return tr("Revolution"); }
     if (operation == "hole") { return tr("Hole"); }
+    if (operation == "circular_pattern") { return tr("Circular pattern"); }
+    if (operation == "linear_pattern" || operation == "path_pattern") { return tr("Operation pattern"); }
     if (operation == "boolean") { return tr("Boolean operation"); }
     return tr("Operation");
 }
@@ -45,6 +47,10 @@ QString fieldLabel(const QString& field)
     if (field == "depth_mm") { return tr("Depth (mm)"); }
     if (field == "angle_deg") { return tr("Angle (°)"); }
     if (field == "offset_mm") { return tr("Offset (mm)"); }
+    if (field == "count") { return tr("Instances (including seed)"); }
+    if (field == "axis") { return tr("Axis"); }
+    if (field == "origin_mm") { return tr("Point on axis (mm)"); }
+    if (field == "seed") { return tr("Seed operation"); }
     if (field == "visible") { return tr("Visible"); }
     if (field == "entities") { return tr("Sketch geometry"); }
     if (field == "dimensions") { return tr("Sketch dimensions"); }
@@ -99,7 +105,8 @@ QJsonObject request(const QString& model, const QJsonArray& conversation,
          "Use one function call to propose a whole edit, or one function call to propose an export. Nothing is applied until "
          "the user reviews it in Graph3D. A user can ask for more edits in later messages. Ask a concise question about any "
          "essential missing dimensions. Work with the existing tree for edits and reserve the next IDs for new operations. "
-         "For extrusions of flat parts with through holes, create one sketch with inner closed circles when possible. "
+         "For a bolt circle create a hole followed by circular_pattern using that hole as the seed. "
+         "For other flat profiles with through holes, use inner sketch circles when appropriate. "
          "For formula-driven dimensions use set_variable on an existing driving variable, applying an active variant override "
          "only when specifically requested. Do not claim a change or an export succeeded. The user selects all export paths locally."},
         {"tools", tools()}, {"input", messages}};

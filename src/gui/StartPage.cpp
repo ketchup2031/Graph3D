@@ -44,6 +44,10 @@ constexpr std::array examples{
             QT_TRANSLATE_NOOP("graph3d::StartPage", "A turned part built from a revolved profile.")},
     Example{":/examples/angle-bracket.graph3d", QT_TRANSLATE_NOOP("graph3d::StartPage", "Angle bracket"),
             QT_TRANSLATE_NOOP("graph3d::StartPage", "A support bracket made from a sketch and solid operations.")},
+    Example{":/examples/parametric-flange.graph3d", QT_TRANSLATE_NOOP("graph3d::StartPage", "Flange family"),
+            QT_TRANSLATE_NOOP("graph3d::StartPage", "Switch thickness and hole count in Model → Variables and variants.")},
+    Example{":/examples/bushing-family.graph3d", QT_TRANSLATE_NOOP("graph3d::StartPage", "Bushing family"),
+            QT_TRANSLATE_NOOP("graph3d::StartPage", "Three outside diameters share a constant 3 mm wall.")},
 };
 
 constexpr auto recentKey = "recentProjects";
@@ -58,7 +62,7 @@ QLabel* label(const QString& text, const char* name, QWidget* parent)
     return item;
 }
 
-enum class CommandIcon { Part, Sketch, Cube, Drawing };
+enum class CommandIcon { Part, Sketch, Cube, Drawing, Flange };
 
 QIcon commandIcon(CommandIcon kind, bool dark)
 {
@@ -85,6 +89,14 @@ QIcon commandIcon(CommandIcon kind, bool dark)
         painter.drawRect(QRectF(3, 5, 20, 16));
         painter.drawRect(QRectF(6, 8, 14, 10));
         painter.drawLine(QPointF(13, 15), QPointF(20, 15));
+        break;
+    case CommandIcon::Flange:
+        painter.drawEllipse(QPointF(13, 13), 11, 11);
+        painter.setBrush(Qt::NoBrush);
+        painter.drawEllipse(QPointF(13, 13), 4, 4);
+        for (const auto& center : {QPointF(13, 5.5), QPointF(20.5, 13), QPointF(13, 20.5), QPointF(5.5, 13)}) {
+            painter.drawEllipse(center, 1.2, 1.2);
+        }
         break;
     case CommandIcon::Cube:
         painter.drawPolygon(QPolygonF{{13, 2}, {23, 8}, {23, 18}, {13, 24}, {3, 18}, {3, 8}});
@@ -245,6 +257,7 @@ void StartPage::setDarkTheme(bool dark)
         std::pair{"startNewDrawing", CommandIcon::Drawing},
         std::pair{"startSketch", CommandIcon::Sketch},
         std::pair{"startCube", CommandIcon::Cube},
+        std::pair{"startFlange", CommandIcon::Flange},
     };
     for (const auto& [name, icon] : commands) {
         findChild<QPushButton*>(QString::fromLatin1(name))->setIcon(commandIcon(icon, dark));
@@ -327,7 +340,7 @@ StartPage::StartPage(QWidget* parent) : QWidget(parent)
 
     auto* create = buildPanel(tr("Create"), createPane_);
     auto* commands = new QGridLayout;
-    const auto addCommand = [&](const QString& title, const char* name, auto signal, int row, int column) {
+    const auto addCommand = [&](const QString& title, const char* name, auto signal, int row, int column, int span = 1) {
         auto* button = new QPushButton(title, createPane_);
         button->setObjectName(QString::fromLatin1(name));
         button->setProperty("card", true);
@@ -335,12 +348,13 @@ StartPage::StartPage(QWidget* parent) : QWidget(parent)
         button->setIconSize(QSize(26, 26));
         button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
         connect(button, &QPushButton::clicked, this, signal);
-        commands->addWidget(button, row, column);
+        commands->addWidget(button, row, column, 1, span);
     };
     addCommand(tr("New part"), "startNewPart", &StartPage::newProjectRequested, 0, 0);
     addCommand(tr("New drawing"), "startNewDrawing", &StartPage::newDrawingRequested, 0, 1);
     addCommand(tr("XY sketch"), "startSketch", &StartPage::sketchRequested, 1, 0);
     addCommand(tr("Demo cube"), "startCube", &StartPage::cubeRequested, 1, 1);
+    addCommand(tr("Parametric flange…"), "startFlange", &StartPage::flangeRequested, 2, 0, 2);
     create->addLayout(commands);
     create->addSpacing(8);
     auto* exampleHeader = new QHBoxLayout;

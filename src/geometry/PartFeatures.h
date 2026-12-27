@@ -5,6 +5,7 @@
 #include <span>
 #include <vector>
 
+class gp_Trsf;
 class TopoDS_Face;
 class TopoDS_Edge;
 class TopoDS_Shape;
@@ -56,6 +57,6 @@ std::vector<BlendReference> blendFaces(const TopoDS_Shape& body);
 TopoDS_Shape removeBlend(const TopoDS_Shape& body, const BlendReference& reference);
 TopoDS_Shape movePlanarFace(const TopoDS_Shape& body, const FaceReference& reference, double distance);
 std::vector<Point3> pathArrayOffsets(const TopoDS_Wire& path, int count, bool reverse);
-TopoDS_Shape patternFeature(const TopoDS_Shape& base, const TopoDS_Shape& seed, std::span<const Point3> offsets);
+TopoDS_Shape patternFeature(const TopoDS_Shape& base, const TopoDS_Shape& seed, std::span<const gp_Trsf> placements);
 
 }  // namespace graph3d::geometry

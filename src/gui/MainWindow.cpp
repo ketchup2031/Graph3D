@@ -6,6 +6,7 @@
 #include "gui/AssemblyDialog.h"
 #include "gui/DraftWindow.h"
 #include "gui/DrawingDialog.h"
+#include "gui/FlangeDialog.h"
 #include "gui/InterfaceLanguage.h"
 #include "gui/PropertyPanel.h"
 #include "gui/SketchEditor.h"
@@ -104,6 +105,7 @@ MainWindow::MainWindow(DocumentWindow* host)
     createMenus();
     connect(startPage_, &StartPage::newDrawingRequested, this, [this] { showDraft(); });
     connect(startPage_, &StartPage::newProjectRequested, this, &MainWindow::newProject);
+    connect(startPage_, &StartPage::flangeRequested, this, &MainWindow::newFlange);
     connect(startPage_, &StartPage::cubeRequested, this, &MainWindow::initializeScene);
     connect(startPage_, &StartPage::sketchRequested, this, [this] {
         if (newProject()) {
@@ -233,6 +235,24 @@ bool MainWindow::newProject()
     return true;
 }
 
+void MainWindow::newFlange()
+{
+    if (host_) {
+        host_->newFlange();
+    } else if (auto prepared = requestFlange(this)) {
+        initializeFlange(std::move(*prepared));
+    }
+}
+
+bool MainWindow::initializeFlange(document::Document prepared)
+{
+    if (!newProject() || !document_.applyPrepared(std::move(prepared), document_.revision())) { return false; }
+    refreshDocument(document_.objects().back().id);
+    viewport_->fitScene();
+    report(tr("Flange created. Open Model → Variables and variants to change its dimensions."));
+    return true;
+}
+
 void MainWindow::showMouseControls()
 {
     QMessageBox::information(this, tr("Mouse controls"), mouseControlsText());
@@ -294,6 +314,8 @@ void MainWindow::createMenus()
         viewport_->resetCamera();
         report(tr("New scene"));
     });
+    newFlange_ = menuAction(file, tr("Parametric flange…"), "newFlange");
+    connect(newFlange_, &QAction::triggered, this, &MainWindow::newFlange);
     openAction_ = menuAction(file, tr("&Open project…"), "openProject");
     bindShortcut(openAction_, Open);
     connect(openAction_, &QAction::triggered, this, &MainWindow::openProject);
@@ -771,6 +793,7 @@ void MainWindow::updateActions()
     startPageAction_->setEnabled(modeling);
     openAction_->setEnabled(!drawing);
     newScene_->setEnabled(!drawing);
+    newFlange_->setEnabled(!drawing && !pendingMachining_);
     for (auto* action : fileActions_) {
         action->setEnabled(modeling);
     }
@@ -877,7 +900,7 @@ QString MainWindow::objectName(const document::Object& object) const
             if (operation.size.style == geometry::HoleStyle::Countersink) { return tr("Countersink"); }
             return tr("Hole");
         } else if constexpr (std::is_same_v<Type, document::FeaturePattern>) {
-            return tr("Operation pattern");
+            return operation.circular ? tr("Circular pattern") : tr("Operation pattern");
         } else if constexpr (std::is_same_v<Type, document::MoveFace>) {
             return tr("Move flat face");
         } else if constexpr (std::is_same_v<Type, document::RemoveBlend>) {
@@ -995,6 +1018,9 @@ QString MainWindow::objectDetails(const document::Object& object) const
         } else if constexpr (std::is_same_v<Type, document::DraftAngle>) {
             return tr("%1 · %2°").arg(source(operation.body)).arg(operation.degrees);
         } else if constexpr (std::is_same_v<Type, document::FeaturePattern>) {
+            if (operation.circular) {
+                return tr("%1, %2 instances over %3°").arg(source(operation.seed)).arg(operation.count).arg(operation.circular->sweep);
+            }
             return tr("%1 · %2 instances").arg(source(operation.seed)).arg(operation.count);
         } else if constexpr (std::is_same_v<Type, document::MoveFace>) {
             return tr("%1 · %2 mm").arg(source(operation.body)).arg(operation.distance);

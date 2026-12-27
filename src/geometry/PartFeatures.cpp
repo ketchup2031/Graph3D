@@ -8,7 +8,8 @@
 #include <BRepBndLib.hxx>
 #include <BRepBuilderAPI_MakeVertex.hxx>
 #include <BRepCheck_Analyzer.hxx>
-#include <BRepClass3d_SolidClassifier.hxx>
+#include <IntCurvesFace_ShapeIntersector.hxx>
+#include <gp_Lin.hxx>
 #include <BRepClass_FaceClassifier.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepFilletAPI_MakeChamfer.hxx>
@@ -124,6 +125,24 @@ double distanceToBoundary(const TopoDS_Face& face, const gp_Pnt& center)
         clearance = std::min(clearance, distance.Value());
     }
     return clearance;
+}
+
+// Check the uninterrupted column of material, not just the end point. Probing
+// a single point with SolidClassifier can also fail at a cylindrical seam.
+double firstExit(const TopoDS_Solid& solid, const gp_Pnt& entry, const gp_Dir& inward)
+{
+    IntCurvesFace_ShapeIntersector ray;
+    ray.Load(solid, tolerance);
+    ray.Perform(gp_Lin(entry, inward), 0., RealLast());
+    if (ray.IsDone()) {
+        double nearest = RealLast();
+        for (int i = 1; i <= ray.NbPnt(); ++i) {
+            const auto travel = ray.WParameter(i);
+            if (travel > tolerance && travel < nearest) { nearest = travel; }
+        }
+        if (nearest < RealLast()) { return nearest; }
+    }
+    throw std::invalid_argument("Could not determine the available drilling depth.");
 }
 
 double volume(const TopoDS_Shape& shape)
@@ -512,6 +531,7 @@ TopoDS_Shape drillHole(const TopoDS_Shape& body, const FaceReference& reference,
     const gp_Dir inward(-reference.outward[0], -reference.outward[1], -reference.outward[2]);
     const auto direction = gp_Vec(inward);
     const double margin = std::max(tolerance * 4, radius * 1.e-6);
+    const auto material = (!size.through || recess || size.thread) ? firstExit(solid, center, inward) : RealLast();
     double depth = size.depth;
     if (size.through) {
         Bnd_Box bounds;
@@ -527,16 +547,12 @@ TopoDS_Shape drillHole(const TopoDS_Shape& body, const FaceReference& reference,
             }
         }
         depth += margin;
-    } else {
-        const auto bottom = center.Translated(direction * (depth + margin));
-        if (BRepClass3d_SolidClassifier(solid, bottom, tolerance).State() != TopAbs_IN) {
-            throw std::invalid_argument("The blind hole breaks through or leaves the solid. Reduce the depth or use Through.");
-        }
+    } else if (depth + margin >= material - tolerance) {
+        throw std::invalid_argument("The blind hole breaks through or leaves the solid. Reduce the depth or use Through.");
     }
     const auto start = center.Translated(-direction * margin);
     const auto cutter = BRepPrimAPI_MakeCylinder(gp_Ax2(start, inward), radius, depth + margin).Shape();
-    if (recess >= depth - tolerance
-        || (recess && BRepClass3d_SolidClassifier(solid, center.Translated(direction * (recess + margin)), tolerance).State() != TopAbs_IN)) {
+    if (recess >= depth - tolerance || (recess && recess + margin >= material - tolerance)) {
         throw std::invalid_argument("The head recess must end inside the hole.");
     }
     if (size.thread) {
@@ -545,8 +561,7 @@ TopoDS_Shape drillHole(const TopoDS_Shape& body, const FaceReference& reference,
         positive(thread.length, "The thread length must be positive.");
         positive(thread.diameter, "The thread diameter must be positive.");
         if (thread.diameter < size.diameter || thread.pitch >= thread.diameter || thread.length > depth - recess + tolerance
-            || BRepClass3d_SolidClassifier(solid,
-                center.Translated(direction * (recess + thread.length - margin)), tolerance).State() != TopAbs_IN) {
+            || recess + thread.length > material + tolerance) {
             throw std::invalid_argument("The thread must fit inside the available hole depth.");
         }
     }

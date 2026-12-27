@@ -26,6 +26,12 @@ void visitFields(P& parameters, Field field)
             field("angle", p.angle);
         } else if constexpr (std::is_same_v<T, Hole>) {
             field("diameter", p.size.diameter);
+            // Only expose coordinates that can move within the support plane.
+            for (int i = 0; i < 3; ++i) {
+                if (std::abs(p.face.outward[i]) < 1.e-12) {
+                    field(std::string("center") + "XYZ"[i], p.face.center[i]);
+                }
+            }
             if (!p.size.through) { field("depth", p.size.depth); }
             if (p.size.style != geometry::HoleStyle::Straight) {
                 field("headDiameter", p.size.headDiameter);
@@ -41,7 +47,11 @@ void visitFields(P& parameters, Field field)
             if (p.endRadius) { field("endRadius", *p.endRadius); }
         } else if constexpr (std::is_same_v<T, FeaturePattern>) {
             field("count", p.count);
-            if (!p.path) {
+            if (p.circular) {
+                field("angle", p.circular->sweep);
+                field("originX", p.circular->origin[0]); field("originY", p.circular->origin[1]);
+                field("originZ", p.circular->origin[2]);
+            } else if (!p.path) {
                 field("stepX", p.step[0]); field("stepY", p.step[1]); field("stepZ", p.step[2]);
             }
         } else if constexpr (std::is_same_v<T, MoveFace>) {

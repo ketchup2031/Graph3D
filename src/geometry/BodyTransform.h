@@ -2,6 +2,8 @@
 
 #include "geometry/Sketch.h"
 
+#include <gp_Trsf.hxx>
+
 #include <variant>
 
 class TopoDS_Shape;
@@ -24,6 +26,16 @@ struct PolarArray {
     double sweep;
     bool operator==(const PolarArray&) const = default;
 };
+
+struct CircularPattern {
+    ModelAxis axis = ModelAxis::Z;
+    Point3 origin{};
+    double sweep = 360;
+    bool operator==(const CircularPattern&) const = default;
+};
+
+// The seed is at angle zero. A full revolution excludes the duplicate endpoint.
+std::vector<gp_Trsf> circularPlacements(const CircularPattern& pattern, int count);
 
 struct Mirror {
     Plane plane;

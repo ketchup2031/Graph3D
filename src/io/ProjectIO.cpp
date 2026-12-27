@@ -40,6 +40,7 @@ constexpr int fastenerVersion = 12;
 constexpr int sheetMetalVersion = 13;
 constexpr int surfaceAnnotationVersion = 14;
 constexpr int axialMateVersion = 15;
+constexpr int circularPatternVersion = 16;
 constexpr int maxObjects = 10000;
 constexpr int maxEntities = 10000;
 constexpr auto format = "Graph3D";
@@ -614,7 +615,10 @@ QJsonObject encodeObject(const document::Object& object, const QString& path)
             return result;
         } else if constexpr (std::is_same_v<Type, document::FeaturePattern>) {
             QJsonObject result{{"type", "feature-pattern"}, {"seed", item.seed}, {"count", item.count}};
-            if (item.path) { result.insert("path", item.path); result.insert("reverse", item.reverse); }
+            if (item.circular) {
+                result.insert("circular", QJsonObject{{"axis", name(item.circular->axis, modelAxes)},
+                    {"origin", encodePoint3(item.circular->origin)}, {"sweep", encodeNumber(item.circular->sweep)}});
+            } else if (item.path) { result.insert("path", item.path); result.insert("reverse", item.reverse); }
             else { result.insert("step", encodePoint3(item.step)); }
             return result;
         } else if constexpr (std::is_same_v<Type, document::MoveFace>) {
@@ -856,7 +860,16 @@ document::Parameters decodeObject(const QJsonObject& object, int version, const 
     if (version >= machiningVersion && type == "feature-pattern") {
         document::FeaturePattern result{integer(object.value("seed"), "seed"),
             signedInteger(object.value("count"), "count")};
-        if (object.contains("path")) {
+        if (object.contains("circular")) {
+            if (version < circularPatternVersion || object.contains("path") || object.contains("step")
+                || object.contains("reverse") || !object.value("circular").isObject()) {
+                fileError(QStringLiteral("Invalid circular operation pattern or project version."));
+            }
+            const auto circular = object.value("circular").toObject();
+            result.circular = geometry::CircularPattern{
+                parseName<geometry::ModelAxis>(circular.value("axis"), modelAxes, "axis"),
+                decodePoint3(circular.value("origin")), number(circular.value("sweep"), "sweep")};
+        } else if (object.contains("path")) {
             if (object.contains("step") || !object.value("reverse").isBool()) { fileError(QStringLiteral("Invalid feature pattern path.")); }
             result.path = integer(object.value("path"), "path");
             result.reverse = object.value("reverse").toBool();
@@ -1013,10 +1026,13 @@ QByteArray encodeProject(const document::Document& document, const QString& path
                 || std::ranges::any_of(sketch->constraints, [](const auto& c) {
                     return c.kind > geometry::ConstraintKind::OnProjection;
                 }));
-            if (assembly && std::ranges::any_of(assembly->mates, [](const auto& mate) {
+            const auto* pattern = std::get_if<document::FeaturePattern>(&object.parameters);
+            if (pattern && pattern->circular) {
+                version = std::max(version, circularPatternVersion);
+            } else if (assembly && std::ranges::any_of(assembly->mates, [](const auto& mate) {
                 return mate.mode == geometry::MateMode::AxialDistance;
             })) {
-                version = axialMateVersion;
+                version = std::max(version, axialMateVersion);
             } else if (std::holds_alternative<geometry::SpatialCurve>(object.parameters) || std::holds_alternative<document::Surface>(object.parameters)
                 || std::holds_alternative<document::ImportedSurface>(object.parameters) || std::holds_alternative<document::Annotation3d>(object.parameters)) {
                 version = std::max(version, surfaceAnnotationVersion);
@@ -1063,6 +1079,11 @@ QByteArray encodeProject(const document::Document& document, const QString& path
     const auto& configuration = document.configuration();
     if (configuration != document::Configuration{}) {
         version = std::max(version, configurationVersion);
+        for (const auto& [id, fields] : configuration.bindings) {
+            if (fields.contains("centerX") || fields.contains("centerY") || fields.contains("centerZ")) {
+                version = std::max(version, circularPatternVersion);
+            }
+        }
         const auto encodeExpressions = [](const document::Expressions& items) {
             QJsonObject output;
             for (const auto& [name, formula] : items) {
@@ -1115,7 +1136,7 @@ document::Document decodeProject(const QByteArray& data, const QString& path)
          && parsedVersion != advancedVersion && parsedVersion != linkedVersion && parsedVersion != curveSketchVersion
          && parsedVersion != configurationVersion && parsedVersion != machiningVersion && parsedVersion != motionVersion
          && parsedVersion != fastenerVersion && parsedVersion != sheetMetalVersion && parsedVersion != surfaceAnnotationVersion
-         && parsedVersion != axialMateVersion)
+         && parsedVersion != axialMateVersion && parsedVersion != circularPatternVersion)
         || root.value("unit").toString() != "mm") {
         fileError(QStringLiteral("Unsupported Graph3D project format version or unit."));
     }
@@ -1168,7 +1189,12 @@ document::Document decodeProject(const QByteArray& data, const QString& path)
                 bool ok = false;
                 const int id = it.key().toInt(&ok);
                 if (!ok || it.key() != QString::number(id)) { fileError(QStringLiteral("Invalid formula target ID.")); }
-                configuration.bindings.emplace(id, decodeExpressions(it.value()));
+                const auto fields = decodeExpressions(it.value());
+                if (version < circularPatternVersion
+                    && (fields.contains("centerX") || fields.contains("centerY") || fields.contains("centerZ"))) {
+                    fileError(QStringLiteral("Hole position formulas require project format version 16."));
+                }
+                configuration.bindings.emplace(id, fields);
             }
         }
         return document::Document::fromDefinitions(std::move(definitions), std::move(configuration));

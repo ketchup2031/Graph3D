@@ -1,6 +1,7 @@
 #include "gui/DocumentWindow.h"
 
 #include "gui/DraftWindow.h"
+#include "gui/FlangeDialog.h"
 #include "gui/InterfaceLanguage.h"
 #include "gui/MainWindow.h"
 #include "gui/PreferencesDialog.h"
@@ -111,6 +112,7 @@ DocumentWindow::DocumentWindow(QWidget* parent, const QString& recoveryRoot)
     connect(home_, &StartPage::newProjectRequested, this, [this] { newProject(); });
     connect(home_, &StartPage::cubeRequested, this, [this] { newProject(true); });
     connect(home_, &StartPage::sketchRequested, this, [this] { newProject(false, true); });
+    connect(home_, &StartPage::flangeRequested, this, &DocumentWindow::newFlange);
     connect(home_, &StartPage::newDrawingRequested, this, &DocumentWindow::newDrawing);
     connect(home_, &StartPage::openRequested, this, &DocumentWindow::browse);
     connect(home_, &StartPage::recentRequested, this, [this](const QString& path) { openDocument(path); });
@@ -129,6 +131,8 @@ DocumentWindow::DocumentWindow(QWidget* parent, const QString& recoveryRoot)
     connect(quitAction_, &QAction::triggered, this, &QWidget::close);
     auto* file = menuBar()->addMenu(tr("&File"));
     bindShortcut(file->addAction(tr("New part"), this, [this] { newProject(); }), Shortcut::NewDocument);
+    file->addAction(tr("Parametric flange…"), this, &DocumentWindow::newFlange)
+        ->setObjectName(QStringLiteral("homeNewFlange"));
     file->addAction(tr("New drawing"), this, &DocumentWindow::newDrawing);
     file->addAction(tr("New specification"), this, &DocumentWindow::newSpecification)
         ->setObjectName(QStringLiteral("newSpecification"));
@@ -228,6 +232,19 @@ void DocumentWindow::newProject(bool cube, bool sketch)
         tabs_->setCurrentWidget(previous);
     } else if (sketch) {
         model->beginSketch(geometry::Plane::XY);
+    }
+}
+
+void DocumentWindow::newFlange()
+{
+    auto prepared = requestFlange(this);
+    if (!prepared) { return; }
+    auto* model = new MainWindow(this);
+    const auto previous = tabs_->currentWidget();
+    addDocument(model, tr("Mounting flange"));
+    if (!model->initializeFlange(std::move(*prepared))) {
+        removeDocument(model);
+        tabs_->setCurrentWidget(previous);
     }
 }
 

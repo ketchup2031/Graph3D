@@ -190,22 +190,16 @@ std::vector<Point3> pathArrayOffsets(const TopoDS_Wire& path, int count, bool re
     return result;
 }
 
-TopoDS_Shape patternFeature(const TopoDS_Shape& base, const TopoDS_Shape& seed, std::span<const Point3> offsets)
+TopoDS_Shape patternFeature(const TopoDS_Shape& base, const TopoDS_Shape& seed, std::span<const gp_Trsf> placements)
 {
-    if (offsets.empty() || offsets.size() >= 100) { throw std::invalid_argument("Use 2 to 100 pattern instances."); }
+    if (placements.empty() || placements.size() >= 100) { throw std::invalid_argument("Use 2 to 100 pattern instances."); }
     const auto removed = boolean<BRepAlgoAPI_Cut>(base, seed);
     const auto added = boolean<BRepAlgoAPI_Cut>(seed, base);
     const bool subtract = volume(removed) > eps;
     const bool add = volume(added) > eps;
     if (!subtract && !add) { throw std::invalid_argument("The seed operation did not change the base solid."); }
     auto result = seed;
-    for (const auto& offset : offsets) {
-        if (!std::isfinite(std::hypot(offset[0], offset[1], offset[2]))
-            || std::hypot(offset[0], offset[1], offset[2]) <= eps) {
-            throw std::invalid_argument("The pattern instance offset must be finite and nonzero.");
-        }
-        gp_Trsf transform;
-        transform.SetTranslation(gp_Vec(offset[0], offset[1], offset[2]));
+    for (const auto& transform : placements) {
         const auto before = result;
         if (subtract) { result = boolean<BRepAlgoAPI_Cut>(result, BRepBuilderAPI_Transform(removed, transform).Shape()); }
         if (add) { result = boolean<BRepAlgoAPI_Fuse>(result, BRepBuilderAPI_Transform(added, transform).Shape()); }

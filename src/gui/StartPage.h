@@ -28,6 +28,7 @@ signals:
     void newProjectRequested();
     void newDrawingRequested();
     void cubeRequested();
+    void flangeRequested();
     void sketchRequested();
     void openRequested();
     void recentRequested(const QString& path);
