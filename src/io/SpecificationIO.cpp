@@ -32,9 +32,9 @@ int integer(const QJsonValue& value)
 }
 }
 
-drawing::SpecificationDocument openSpecification(const QString& path)
+drawing::SpecificationDocument openSpecification(const QString& path, QByteArray* revision)
 {
-    const auto root = QJsonDocument::fromJson(readFile(path)).object();
+    const auto root = QJsonDocument::fromJson(readFile(path, revision)).object();
     if (root.value("format") != QJsonValue("Graph3D Specification") || root.value("version").toInt() != 1
         || !root.value("rows").isArray() || !root.value("history").isObject()) {
         fileError(QStringLiteral("Unsupported Graph3D specification format."));
@@ -63,7 +63,7 @@ drawing::SpecificationDocument openSpecification(const QString& path)
     return spec;
 }
 
-void saveSpecification(const QString& path, const drawing::SpecificationDocument& spec, bool recovery)
+void saveSpecification(const QString& path, const drawing::SpecificationDocument& spec, bool recovery, QByteArray* revision)
 {
     drawing::validateSpecification(spec);
     const auto directory = QFileInfo(path).absoluteDir();
@@ -83,7 +83,7 @@ void saveSpecification(const QString& path, const drawing::SpecificationDocument
     if (spec.variant) { root.insert("variant", *spec.variant); }
     const auto data = QJsonDocument(root).toJson();
     if (data.size() > fileLimit) { fileError(QStringLiteral("Specification exceeds the file size limit.")); }
-    writeFile(path, data);
+    writeFile(path, data, revision);
 }
 
 std::shared_ptr<const drawing::AssemblyDrawing> readSpecificationAssembly(const drawing::SpecificationDocument& spec)

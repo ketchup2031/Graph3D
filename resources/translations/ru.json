@@ -1,4 +1,11 @@
 {
+  "File changed on disk": "Файл изменился на диске",
+  "The file %1 was removed after you opened it.": "После открытия файл %1 был удалён.",
+  "Cannot verify the current contents of %1.": "Не удалось проверить содержимое файла %1.",
+  "Another program changed %1 after you opened it.": "После открытия другая программа изменила файл %1.",
+  "Save a copy to keep both versions.": "Сохраните копию под другим именем, чтобы оставить обе версии.",
+  "Create again": "Создать заново",
+  "Overwrite": "Перезаписать",
   "Variables…": "Переменные…",
   "Active value": "Текущее значение",
   "Check expression": "Ошибка в формуле",

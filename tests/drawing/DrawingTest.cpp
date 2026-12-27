@@ -116,6 +116,20 @@ void verifyExample(const QDir& source, const QDir& output, const Example& exampl
     check(!views.front.hidden.empty(), "Expected hidden edges behind the front view");
     if (name == "flange") {
         check(views.top.visible.size() >= 6, "Flange top should show the outer rim and five holes");
+        const auto pitch = draw::boltCircle(views.top);
+        check(pitch && std::abs(pitch->radius - 35) < 1.e-6, "Missing 70 mm bolt circle");
+        const auto layout = draw::defaultViewLayout(views, {210, 297});
+        check(layout[2].scale == 1. && layout[0].center.x() == layout[2].center.x(), "Flange plan does not fill the sheet");
+        auto uneven = views.top;
+        auto& changed = *std::ranges::find_if(uneven.circles, [](const auto& c) { return c.radius < 6; });
+        changed.center.x += .4;
+        check(!draw::boltCircle(uneven), "An irregular group acquired a pitch circle");
+        uneven = views.top;
+        auto& rotated = *std::ranges::find_if(uneven.circles, [](const auto& c) { return c.radius < 6; });
+        rotated.center = {35 * std::cos(.2), 35 * std::sin(.2)};
+        check(!draw::boltCircle(uneven), "Unequal angular intervals acquired a pitch circle");
+    } else {
+        check(!draw::boltCircle(views.top), "Unrelated holes acquired a bolt circle");
     }
 
     std::vector<double> diameters;

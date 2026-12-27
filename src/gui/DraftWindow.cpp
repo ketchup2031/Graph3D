@@ -1,4 +1,5 @@
 #include "gui/DraftWindow.h"
+#include "gui/SaveConflict.h"
 #include "gui/DocumentWindow.h"
 #include "io/DxfIO.h"
 
@@ -552,6 +553,7 @@ void DraftWindow::replaceDrawing(drawing::Draft draft, const QString& path)
     updateSheetTabs();
     updateLayers();
     path_ = path;
+    savedDigest_.clear();
     history_.clear();
     canvas_->fit();
     updateModelStatus();
@@ -785,11 +787,13 @@ bool DraftWindow::openDrawing(const QString& path)
         return true;
     }
     try {
-        auto draft = io::openDraft(path);
+        QByteArray revision;
+        auto draft = io::openDraft(path, &revision);
         if (!confirmSave()) {
             return false;
         }
         replaceDrawing(std::move(draft), path);
+        savedDigest_ = revision;
         emit fileUsed(path);
         return true;
     } catch (const std::exception& error) {
@@ -823,7 +827,12 @@ bool DraftWindow::saveDrawing(bool saveAs)
         return false;
     }
     try {
-        io::saveDraft(path, wholeDrawing());
+        switch (checkBeforeSave(this, path, path_, savedDigest_)) {
+        case SaveDecision::Cancel: return false;
+        case SaveDecision::SaveAs: return saveDrawing(true);
+        case SaveDecision::Write: break;
+        }
+        io::saveDraft(path, wholeDrawing(), &savedDigest_);
         path_ = path;
         history_.setClean();
         updateTitle();

@@ -1,4 +1,11 @@
 {
+  "File changed on disk": "Datei auf dem Datenträger geändert",
+  "The file %1 was removed after you opened it.": "Die Datei %1 wurde nach dem Öffnen gelöscht.",
+  "Cannot verify the current contents of %1.": "Der aktuelle Inhalt von %1 konnte nicht geprüft werden.",
+  "Another program changed %1 after you opened it.": "Ein anderes Programm hat %1 nach dem Öffnen geändert.",
+  "Save a copy to keep both versions.": "Speichern Sie eine Kopie, um beide Versionen zu behalten.",
+  "Create again": "Neu erstellen",
+  "Overwrite": "Überschreiben",
   "Variables…": "Variablen…",
   "Active value": "Aktiver Wert",
   "Check expression": "Ausdruck prüfen",

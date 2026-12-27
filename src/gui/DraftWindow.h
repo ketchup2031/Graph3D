@@ -95,6 +95,7 @@ private:
     QComboBox* layers_;
     QUndoStack history_;
     QString path_;
+    QByteArray savedDigest_;
     DraftCanvas* canvas_;
     QFileSystemWatcher* sourceWatch_;
     QLabel* modelStatus_;

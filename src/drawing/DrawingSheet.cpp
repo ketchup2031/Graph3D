@@ -18,16 +18,44 @@
 #include <stdexcept>
 
 namespace graph3d::drawing {
+
+std::optional<RoundContour> boltCircle(const View& view)
+{
+    if (view.circles.size() < 4) { return std::nullopt; }
+    const auto& rim = *std::ranges::max_element(view.circles, {}, &RoundContour::radius);
+    const auto tolerance = std::max(view.width, view.height) * 1.e-6;
+    if (std::abs(2 * rim.radius - view.width) > tolerance
+        || std::abs(2 * rim.radius - view.height) > tolerance) { return std::nullopt; }
+
+    double pitch = 0, hole = 0;
+    std::vector<double> angles;
+    for (const auto& circle : view.circles) {
+        const auto dx = circle.center.x - rim.center.x;
+        const auto dy = circle.center.y - rim.center.y;
+        const auto distance = std::hypot(dx, dy);
+        if (distance <= tolerance) { continue; }
+        if (angles.empty()) { pitch = distance; hole = circle.radius; }
+        if (std::abs(distance - pitch) > tolerance || std::abs(circle.radius - hole) > tolerance
+            || distance + hole >= rim.radius - tolerance) { return std::nullopt; }
+        angles.push_back(std::atan2(dy, dx));
+    }
+    if (angles.size() < 3) { return std::nullopt; }
+    std::ranges::sort(angles);
+    const double step = 2 * std::numbers::pi / angles.size();
+    if (pitch * std::sin(step / 2) <= hole + tolerance) { return std::nullopt; }
+    for (std::size_t i = 0; i < angles.size(); ++i) {
+        const double next = i + 1 == angles.size() ? angles.front() + 2 * std::numbers::pi : angles[i+1];
+        if (pitch * std::abs(next - angles[i] - step) > tolerance) { return std::nullopt; }
+    }
+    return RoundContour{rim.center, pitch};
+}
+
 namespace {
 
 struct Scale { double factor; QString text; };
 
-Scale chooseScale(const Projections& views, double maxRatio = 10)
+Scale standardScale(double ratio)
 {
-    const auto& front = views.front;
-    const auto& top = views.top;
-    const double ratio = std::min({102 / std::max(front.width, top.height),
-                                  51 / std::max(front.height, top.height), maxRatio});
     constexpr std::array scales{10.0, 5.0, 2.0, 1.0, 0.5, 0.2, 0.1, 0.05, 0.02, 0.01,
                                 0.005, 0.002, 0.001};
     for (const double factor : scales) {
@@ -38,6 +66,14 @@ Scale chooseScale(const Projections& views, double maxRatio = 10)
     }
     const double denominator = std::ceil(1 / ratio);
     return {1 / denominator, QStringLiteral("1:%1").arg(denominator, 0, 'g', 8)};
+}
+
+Scale chooseScale(const Projections& views, double maxRatio = 10)
+{
+    const auto& front = views.front;
+    const auto& top = views.top;
+    return standardScale(std::min({102 / std::max(front.width, top.height),
+                                   51 / std::max(front.height, top.height), maxRatio}));
 }
 
 void pen(QPainter& p, double width, Qt::PenStyle style = Qt::SolidLine)
@@ -150,6 +186,14 @@ void roundDimensions(QPainter& p, const View& view, QPointF origin, double scale
             mark->radius = std::min(mark->radius, contour.radius);
         }
     }
+    if (const auto pitch = boltCircle(view)) {
+        QPen centerLine(Qt::black, .16, Qt::DashDotLine, Qt::FlatCap);
+        centerLine.setDashPattern({32, 7, 3, 7});
+        p.setPen(centerLine);
+        p.setBrush(Qt::NoBrush);
+        p.drawEllipse(paperPoint(pitch->center), pitch->radius * scale, pitch->radius * scale);
+        groups.push_back({*pitch});
+    }
     pen(p, 0.16);
     for (const auto& mark : marked) {
         const auto point = paperPoint(mark.center);
@@ -189,7 +233,7 @@ void roundDimensions(QPainter& p, const View& view, QPointF origin, double scale
                     const auto at = paperPoint(other.center);
                     const auto limit = other.radius * scale;
                     if (QLineF(center, at).length() <= tolerance * scale
-                        || QLineF(candidate, at).length() <= limit + tolerance * scale) {
+                        || QLineF(center, at).length() + radius <= limit + tolerance * scale) {
                         return false;
                     }
                     const double t = std::clamp(QPointF::dotProduct(at - bend, path)
@@ -522,9 +566,18 @@ ViewLayout defaultViewLayout(const Projections& views, QSizeF paper)
             2 * (upperY - 13) / std::max(views.front.height, views.right.height),
             2 * (paper.height() - 60 - lowerY - 14) / views.top.height});
         const auto scale = chooseScale(views, maxRatio).factor;
-        return {{{{left + usable * .73, upperY}, scale},
+        // A flange needs more room for its plan view. Keep the two elevations
+        // aligned above it and print each view's actual scale in its caption.
+        const bool ring = boltCircle(views.top).has_value();
+        const double centerX = left + usable * (ring ? .68 : .73);
+        const double topRatio = std::min({2 * (right - centerX - 6) / views.top.width,
+            2 * (paper.height() - 60 - lowerY - 14) / views.top.height,
+            2 * (lowerY - upperY - std::max(views.front.height, views.right.height) * scale / 2 - 22)
+                / views.top.height});
+        const double topScale = ring && topRatio > scale ? standardScale(topRatio).factor : scale;
+        return {{{{centerX, upperY}, scale},
                  {{left + usable * .24, upperY}, scale},
-                 {{left + usable * .73, lowerY}, scale}}};
+                 {{centerX, lowerY}, topScale}}};
     }
     const double scale = chooseScale(views).factor;
     const auto point = [paper](double x, double y) {

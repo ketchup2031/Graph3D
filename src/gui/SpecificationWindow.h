@@ -37,6 +37,7 @@ private:
     DocumentWindow* host_;
     drawing::SpecificationDocument spec_;
     QString path_;
+    QByteArray savedDigest_;
     QUndoStack undo_;
     QLineEdit* title_;
     QLineEdit* designation_;

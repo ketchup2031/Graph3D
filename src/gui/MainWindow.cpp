@@ -11,6 +11,8 @@
 #include "gui/PropertyPanel.h"
 #include "gui/SketchEditor.h"
 #include "gui/StartPage.h"
+#include "gui/SaveConflict.h"
+#include "io/ModelViewsIO.h"
 #include "gui/TransformEditor.h"
 #include "gui/UserPreferences.h"
 #include "gui/PreferencesDialog.h"
@@ -245,6 +247,7 @@ bool MainWindow::newProject()
     search_->clear();
     document_ = document::Document{};
     projectPath_.clear();
+    savedDigest_.clear();
     savedRevision_ = document_.revision();
     refreshDocument(0);
     viewport_->resetCamera();
@@ -1403,7 +1406,12 @@ bool MainWindow::saveProject(bool choosePath)
         if (host_ && !host_->canSaveAs(this, path)) {
             return false;
         }
-        io::saveProject(path, document_);
+        switch (checkBeforeSave(this, path, projectPath_, savedDigest_)) {
+        case SaveDecision::Cancel: return false;
+        case SaveDecision::SaveAs: return saveProject(true);
+        case SaveDecision::Write: break;
+        }
+        io::saveProject(path, document_, &savedDigest_);
         projectPath_ = path;
         savedRevision_ = document_.revision();
         updateFileState();
@@ -1498,7 +1506,7 @@ void MainWindow::openProjectPath(const QString& path, bool example)
         return;
     }
     try {
-        auto loaded = io::openProject(path);
+        auto source = io::openModelSource(path);
         if (!confirmSave() || !showWorkspace()) {
             return;
         }
@@ -1510,8 +1518,9 @@ void MainWindow::openProjectPath(const QString& path, bool example)
         viewport_->syncDocument(document::Document{});
         if (aiChat_) { aiChat_->resetConversation(); }
         search_->clear();
-        document_ = std::move(loaded);
+        document_ = std::move(source.document);
         projectPath_ = example ? QString{} : path;
+        savedDigest_ = example ? QByteArray{} : source.digest;
         savedRevision_ = document_.revision();
         refreshDocument(0);
         viewport_->resetCamera();

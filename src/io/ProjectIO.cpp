@@ -1109,9 +1109,9 @@ QByteArray encodeProject(const document::Document& document, const QString& path
     return data;
 }
 
-void saveProject(const QString& path, const document::Document& document)
+void saveProject(const QString& path, const document::Document& document, QByteArray* revision)
 {
-    writeFile(path, encodeProject(document, path));
+    writeFile(path, encodeProject(document, path), revision);
 }
 
 document::Document openProject(const QString& path)

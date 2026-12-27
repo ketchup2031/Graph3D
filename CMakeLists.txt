@@ -77,7 +77,7 @@ add_library(graph3d_ui STATIC src/gui/DocumentWindow.cpp src/gui/DocumentWindow.
     src/gui/SketchEditor.h src/gui/PropertyPanel.cpp src/gui/PropertyPanel.h src/gui/DrawingDialog.cpp
     src/gui/TransformEditor.cpp src/gui/AdvancedDialog.cpp src/gui/FlangeDialog.cpp
     src/gui/AssemblyDialog.cpp src/gui/AssemblyMotion.cpp src/gui/FastenerDialog.cpp src/gui/SpecificationWindow.cpp src/gui/SheetMetalDialog.cpp
-    src/gui/SurfaceAnnotationDialog.cpp
+    src/gui/SurfaceAnnotationDialog.cpp src/gui/SaveConflict.cpp
     src/gui/SpecificationWindow.h
     src/gui/StartPage.cpp src/gui/StartPage.h
     src/gui/UserPreferences.cpp src/gui/UserPreferences.h src/gui/InterfaceLanguage.cpp

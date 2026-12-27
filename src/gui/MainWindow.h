@@ -185,6 +185,7 @@ private:
     QList<QAction*> fileActions_;
     QString logPath_;
     QString projectPath_;
+    QByteArray savedDigest_;
     std::uint64_t savedRevision_ = 0;
     bool hasWorkspace_ = false;
     QPointer<DraftWindow> draftWindow_;

@@ -3,6 +3,7 @@
 #include "drawing/Lettering.h"
 #include "drawing/Projection.h"
 
+#include <optional>
 #include <QSizeF>
 #include <QString>
 
@@ -23,6 +24,9 @@ struct SheetOptions {
 inline constexpr double sheetWidth = 297;
 inline constexpr double sheetHeight = 210;
 QSizeF quickSheetSize(const SheetOptions& options);
+
+// Return a centre line only for one unambiguous concentric, equally spaced pattern.
+std::optional<RoundContour> boltCircle(const View& view);
 
 void paintSheet(QPainter& painter, const QRectF& area, const Projections& views, const SheetOptions& options,
                 const Section* section = nullptr);

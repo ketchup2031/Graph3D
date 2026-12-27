@@ -4,7 +4,7 @@
 
 namespace graph3d::io {
 
-drawing::Draft openDraft(const QString& path);
-void saveDraft(const QString& path, const drawing::Draft& draft);
+drawing::Draft openDraft(const QString& path, QByteArray* revision = nullptr);
+void saveDraft(const QString& path, const drawing::Draft& draft, QByteArray* revision = nullptr);
 
 }  // namespace graph3d::io

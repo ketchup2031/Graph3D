@@ -581,9 +581,9 @@ int draftVersion(const drawing::Draft& draft)
 
 }  // namespace
 
-drawing::Draft openDraft(const QString& path)
+drawing::Draft openDraft(const QString& path, QByteArray* revision)
 {
-    const auto root = QJsonDocument::fromJson(readFile(path)).object();
+    const auto root = QJsonDocument::fromJson(readFile(path, revision)).object();
     const int version = root.value("version").toInt();
     if (root.value("format") != QJsonValue("Graph3D Drawing") || version < 1 || version > 13
         || root.value("unit") != QJsonValue("mm")) {
@@ -604,7 +604,7 @@ drawing::Draft openDraft(const QString& path)
     return draft;
 }
 
-void saveDraft(const QString& path, const drawing::Draft& draft)
+void saveDraft(const QString& path, const drawing::Draft& draft, QByteArray* revision)
 {
     const int version = draftVersion(draft);
     int remaining = maxDraftPoints;
@@ -631,7 +631,7 @@ void saveDraft(const QString& path, const drawing::Draft& draft)
     if (data.size() > fileLimit) {
         fileError(QStringLiteral("This drawing exceeds the file limits."));
     }
-    writeFile(path, data);
+    writeFile(path, data, revision);
 }
 
 }  // namespace graph3d::io

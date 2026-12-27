@@ -1,4 +1,7 @@
 #include "gui/MainWindow.h"
+#include "gui/SpecificationWindow.h"
+#include "io/SpecificationIO.h"
+#include "io/FileIO.h"
 #include "gui/DocumentWindow.h"
 #include "gui/DraftWindow.h"
 #include "gui/DraftCanvas.h"
@@ -702,6 +705,68 @@ private slots:
         auto* saved = restarted.findChild<QPushButton*>("startRecent");
         QVERIFY(saved);
         QCOMPARE(saved->accessibleName(), QStringLiteral("welcome-project.graph3d"));
+    }
+
+    void externalSaveConflict()
+    {
+        using namespace graph3d;
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto model = directory.filePath("model.graph3d");
+        const auto draft = directory.filePath("sheet.g3draw");
+        const auto spec = directory.filePath("parts.g3spec");
+        io::saveProject(model, io::openProject(":/examples/parametric-flange.graph3d"));
+        io::saveDraft(draft, drawing::newEskdDrawing());
+        io::saveSpecification(spec, {});
+        DocumentWindow window(nullptr, directory.filePath("recovery"));
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        auto* tabs = window.findChild<QTabWidget*>("documentTabs");
+        QVERIFY(tabs);
+        for (const auto& file : {model, draft, spec}) {
+            QVERIFY(window.openDocument(file));
+            auto* editor = tabs->currentWidget();
+            auto* list = qobject_cast<SpecificationWindow*>(editor);
+            auto* action = editor->findChild<QAction*>(file == model ? "saveProject" : "saveDraft");
+            QVERIFY(action || list);
+            auto save = [&] {
+                if (list) { list->save(); }
+                else { action->trigger(); }
+            };
+            const auto original = io::readFile(file);
+            auto external = original;
+            external[0] = '!';
+            io::writeFile(file, external);
+            // Equal-length edits must be recognized even on coarse timestamp filesystems.
+            auto respond = [&](bool replace) {
+                bool detected = false;
+                QTimer guard;
+                guard.setSingleShot(true);
+                connect(&guard, &QTimer::timeout, &window, [&] {
+                    auto* dialog = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+                    if (!dialog) { return; }
+                    auto* button = dialog->findChild<QPushButton*>("confirmExternalOverwrite");
+                    detected = dialog->objectName() == "externalSaveConflict" && button
+                        && dialog->defaultButton() == dialog->button(QMessageBox::Cancel);
+                    if (replace && detected) { button->click(); }
+                    else { dialog->reject(); }
+                });
+                guard.start(0);
+                save();
+                return detected;
+            };
+            QVERIFY(respond(false));
+            QCOMPARE(io::readFile(file), external);
+            QVERIFY(respond(true));
+            QCOMPARE(io::readFile(file), original);
+            QVERIFY(!respond(false));
+            QVERIFY(QFile::remove(file));
+            QVERIFY(respond(false));
+            QVERIFY(!QFileInfo::exists(file));
+            QVERIFY(respond(true));
+            QCOMPARE(io::readFile(file), original);
+        }
+        QVERIFY(window.close());
     }
 
     void variantControlsAndSearch()

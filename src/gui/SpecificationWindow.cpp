@@ -1,4 +1,5 @@
 #include "gui/SpecificationWindow.h"
+#include "gui/SaveConflict.h"
 #include "gui/DocumentWindow.h"
 #include "gui/InterfaceLanguage.h"
 #include "gui/PreferencesDialog.h"
@@ -125,7 +126,9 @@ void SpecificationWindow::issue(const QString& title, const std::exception& erro
 bool SpecificationWindow::open(const QString& path)
 {
     try {
-        auto spec = io::openSpecification(path);
+        QByteArray revision;
+        auto spec = io::openSpecification(path, &revision);
+        savedDigest_ = revision;
         path_ = QFileInfo(path).absoluteFilePath();
         loadDocument(std::move(spec));
         return true;
@@ -160,8 +163,13 @@ bool SpecificationWindow::save(bool choosePath)
     }
     if (host_ && !host_->canSaveAs(this, name)) { return false; }
     try {
+        switch (checkBeforeSave(this, name, path_, savedDigest_)) {
+        case SaveDecision::Cancel: return false;
+        case SaveDecision::SaveAs: return save(true);
+        case SaveDecision::Write: break;
+        }
         editTitle();
-        io::saveSpecification(name, spec_);
+        io::saveSpecification(name, spec_, false, &savedDigest_);
         path_ = QFileInfo(name).absoluteFilePath();
         undo_.setClean();
         updateTitle();
