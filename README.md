@@ -30,20 +30,20 @@ Graph3D устанавливается для текущего пользова�
 Скачайте пакет `graph3d_*_amd64.deb` для Ubuntu 26.04 x86-64 из
 [последнего релиза](https://github.com/ketchup2031/Graph3D/releases/latest).
 Откройте пакет в менеджере приложений или установите его через `apt`.
-Для версии 0.4.0 используйте команду
+Для версии 0.5.0 используйте команду
 
 ```sh
-sudo apt install ./graph3d_0.4.0_amd64.deb
+sudo apt install ./graph3d_0.5.0_amd64.deb
 ```
 
 Запустите **Graph3D** из меню приложений. Для 3D-сцены используется X11
 или XWayland. Qt и Open CASCADE устанавливаются из системных репозиториев.
 
-В **CachyOS x86-64** скачайте `graph3d-0.4.0-1-x86_64.pkg.tar.zst` и установите
+В **CachyOS x86-64** скачайте `graph3d-0.5.0-1-x86_64.pkg.tar.zst` и установите
 его через Pacman. Пакет использует Qt 6 и Open CASCADE 7.9 из репозиториев CachyOS.
 
 ```sh
-sudo pacman -U ./graph3d-0.4.0-1-x86_64.pkg.tar.zst
+sudo pacman -U ./graph3d-0.5.0-1-x86_64.pkg.tar.zst
 ```
 
 ## Моделирование с ИИ

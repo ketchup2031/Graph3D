@@ -1,5 +1,5 @@
 pkgname=graph3d
-pkgver=0.4.0
+pkgver=0.5.0
 pkgrel=1
 pkgdesc='Parametric CAD for mechanical design'
 arch=('x86_64')
