@@ -5,8 +5,6 @@
 #include <QActionGroup>
 #include <QComboBox>
 #include <QCoreApplication>
-#include <QFile>
-#include <QJsonDocument>
 #include <QMenu>
 #include <QMessageBox>
 #include <QRegularExpression>
@@ -18,7 +16,6 @@ namespace graph3d {
 namespace {
 
 constexpr auto languageKey = "appearance/language";
-constexpr auto languageContext = "graph3d::InterfaceLanguage";
 struct Language { const char* code; const char* label; const char* action; };
 constexpr std::array languages{
     Language{"en", "English", "languageEnglish"},
@@ -29,52 +26,10 @@ constexpr std::array languages{
 
 QString supportedCode(const QString& code)
 {
-    return std::ranges::any_of(languages, [&](const Language& item) { return code == QLatin1String(item.code); })
-        ? code : QStringLiteral("en");
+    return supportedLanguage(code) ? code : QStringLiteral("en");
 }
 
 }  // namespace
-
-InterfaceLanguage::InterfaceLanguage(const QString& code) : code_(supportedCode(code))
-{
-    if (code_ == QLatin1String("en")) {
-        return;
-    }
-
-    QFile catalog(QStringLiteral(":/resources/translations/%1.json").arg(code_));
-    if (catalog.open(QIODevice::ReadOnly)) {
-        catalog_ = QJsonDocument::fromJson(catalog.readAll()).object();
-    }
-    if (isEmpty()) {
-        qWarning("Could not load the Graph3D catalog for %s.", qPrintable(code_));
-        return;
-    }
-    QCoreApplication::installTranslator(this);
-}
-
-InterfaceLanguage::~InterfaceLanguage()
-{
-    if (!isEmpty()) {
-        QCoreApplication::removeTranslator(this);
-    }
-}
-
-bool InterfaceLanguage::isEmpty() const
-{
-    return catalog_.isEmpty();
-}
-
-QString InterfaceLanguage::translate(const char* context, const char* sourceText, const char*, int) const
-{
-    if (!sourceText) {
-        return {};
-    }
-    if (qstrcmp(context, languageContext) == 0 && qstrcmp(sourceText, "en") == 0) {
-        return code_;
-    }
-    // A null string lets Qt fall back to the original English text.
-    return catalog_.value(QString::fromUtf8(sourceText)).toString();
-}
 
 QString preferredLanguage()
 {
@@ -90,16 +45,6 @@ void setPreferredLanguage(const QString& code)
 void storePreferredLanguage(QSettings& settings, const QString& code)
 {
     settings.setValue(QLatin1String(languageKey), supportedCode(code));
-}
-
-QString currentLanguage()
-{
-    return QCoreApplication::translate(languageContext, "en");
-}
-
-bool translatedInterface()
-{
-    return currentLanguage() != QLatin1String("en");
 }
 
 void addLanguageChoices(QComboBox& combo)

@@ -4,14 +4,11 @@
 #include "io/Exchange.h"
 #include "io/FileIO.h"
 #include "io/ModelViewsIO.h"
+#include "io/ModelCheck.h"
 #include "io/ProjectIO.h"
 
-#include <BRepBndLib.hxx>
-#include <Bnd_Box.hxx>
 #include <Standard_Failure.hxx>
-#include <TopExp.hxx>
 #include <TopoDS_Face.hxx>
-#include <TopTools_IndexedMapOfShape.hxx>
 
 #include <QBuffer>
 #include <QDir>
@@ -130,11 +127,11 @@ const QJsonArray& definitions()
                 "A full turn does not repeat the endpoint. Sketch and constraint indices start at zero.",
                 schema({{"operations", array(actions, 1, 32)}}, {"operations"}), false, true),
             tool("planar_faces", "List planar face reference points and outward normals for a solid.", body, true),
-            tool("measure_body", "Report bounding box, solid count and volume in cubic millimetres.", body, true),
+            tool("measure_body", "Check the body and report bounds, solid count, surface area, volume, centroid and mass when density is known.", body, true),
             tool("preview_body", "Render an A4 orthographic preview as a PNG without creating a file.", body, true),
             tool("save_model", "Write the current document to a new workspace-relative .graph3d file.", file),
-            tool("export_body", "Export one selected body to a new .step, .stp or .pdf file.",
-                schema({{"body", id}, {"path", path}, {"format", choices({"step", "pdf"})}},
+            tool("export_body", "Export one selected body to a new .step, .stp, .stl or .pdf file.",
+                schema({{"body", id}, {"path", path}, {"format", choices({"step", "stl", "pdf"})}},
                        {"body", "path", "format"}))
         };
     }();
@@ -670,17 +667,7 @@ QJsonObject ModelTools::call(const QString& name, const QJsonObject& args)
         }
         return {{"body", id}, {"faces", faces}};
     }
-    if (name == "measure_body") {
-        Bnd_Box bounds;
-        BRepBndLib::AddOptimal(shape, bounds, false, false);
-        TopTools_IndexedMapOfShape solids;
-        TopExp::MapShapes(shape, TopAbs_SOLID, solids);
-        double x0, y0, z0, x1, y1, z1;
-        bounds.Get(x0, y0, z0, x1, y1, z1);
-        return {{"body", id}, {"solid_count", solids.Extent()}, {"min_mm", QJsonArray{x0, y0, z0}},
-            {"max_mm", QJsonArray{x1, y1, z1}}, {"size_mm", QJsonArray{x1 - x0, y1 - y0, z1 - z0}},
-            {"volume_mm3", model_.measure(id).geometric.volumeMm3}};
-    }
+    if (name == "measure_body") { return io::bodyReport(model_, id); }
     if (name == "preview_body") {
         auto image = preview(model_, id);
         QBuffer buffer;
@@ -688,15 +675,16 @@ QJsonObject ModelTools::call(const QString& name, const QJsonObject& args)
         return {{"body", id}, {"mimeType", "image/png"}, {"image", QString::fromLatin1(buffer.data().toBase64())}};
     }
     const bool step = args.value("format") == "step";
-    const auto extension = step ? (filename.endsWith(".stp", Qt::CaseInsensitive) ? "stp" : "step") : "pdf";
+    const bool stl = args.value("format") == "stl";
+    const auto extension = step ? (filename.endsWith(".stp", Qt::CaseInsensitive) ? "stp" : "step") : stl ? "stl" : "pdf";
     const auto destination = path(filename, extension, false);
     QTemporaryDir staging(QFileInfo(destination).absolutePath() + "/.graph3d-mcp-XXXXXX");
     if (!staging.isValid()) { reject("Could not stage the export."); }
     const auto staged = staging.filePath(QStringLiteral("export.") + extension);
     if (step) {
-        cad::Document output;
-        output.addImported("Graph3D body", shape);
-        io::exportVisible(staged, output, io::ExchangeFormat::Step);
+        io::exportStepBody(staged, model_, id);
+    } else if (stl) {
+        io::exportStlBody(staged, model_, id);
     } else {
         draw::exportDraftPdf(staged, drawing(model_, id));
     }

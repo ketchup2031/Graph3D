@@ -140,6 +140,20 @@ void writeStl(const QString& path, const TopoDS_Shape& shape)
 
 }  // namespace
 
+void exportStlBody(const QString& path, const document::Document& model, int bodyId)
+{
+    const auto* item = model.find(bodyId);
+    if (!item || item->status != document::Status::Ready || !document::isBody(item->parameters)
+        || item->shape.IsNull() || !TopExp_Explorer(item->shape, TopAbs_SOLID).More()) {
+        fileError(QStringLiteral("Select a valid body to export to STL."));
+    }
+    try {
+        writeStl(path, item->shape);
+    } catch (const Standard_Failure& error) {
+        fileError(QString::fromUtf8(error.GetMessageString() ? error.GetMessageString() : "STL export failed."));
+    }
+}
+
 void exportVisible(const QString& path, const document::Document& document, ExchangeFormat format)
 {
     try {

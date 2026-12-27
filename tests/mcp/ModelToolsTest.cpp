@@ -4,6 +4,7 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -151,6 +152,12 @@ void scenario(const QString& program)
               "MCP circular pattern geometry mismatch");
     };
     checkPattern(4, 94247.7796);
+    client.call("export_body", {{"body", 4}, {"path", "flange.stl"}, {"format", "stl"}});
+    check(QFileInfo(directory.filePath("flange.stl")).size() > 84, "MCP STL is missing or empty");
+    client.call("export_body", {{"body", 4}, {"path", "flange.stl"}, {"format", "stl"}}, true);
+    const auto stats = client.call("measure_body", {{"body", 4}});
+    check(stats.value("area_mm2").toDouble() > 0 && stats.value("mass_kg").isNull()
+        && stats.value("centroid_mm").toArray().size() == 3, "MCP properties incomplete");
     auto change = QJsonObject{{"op", "edit_circular_pattern"}, {"id", 4}, {"count", 6}, {"axis", "Z"},
         {"origin_mm", QJsonArray{0,0,0}}, {"angle_deg", -360}};
     client.call("apply_operations", {{"operations", QJsonArray{change}}});

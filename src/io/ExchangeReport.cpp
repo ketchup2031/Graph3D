@@ -441,16 +441,23 @@ QJsonObject exportForExchange(const QString& input, const QString& output, bool 
     const auto from = extension(input), to = extension(output);
     const QFileInfo target(output);
     if (target.exists() || target.isSymLink()) { fileError(QStringLiteral("Choose a new exchange file name.")); }
-    if ((allSheets && to != "dxf") || (step(to) && from != "graph3d") || (cadDrawing(to) && from != "g3draw")
-        || (!step(to) && !cadDrawing(to))) {
-        fileError(QStringLiteral("Export .graph3d to STEP or .g3draw to DXF/DWG. Only DXF supports --all-sheets."));
+    const bool modelOutput = step(to) || to == "stl" || to == "iges" || to == "igs";
+    if ((allSheets && to != "dxf") || (modelOutput && from != "graph3d") || (cadDrawing(to) && from != "g3draw")
+        || (!modelOutput && !cadDrawing(to))) {
+        fileError(QStringLiteral("Export .graph3d to STEP, STL or IGES, or .g3draw to DXF/DWG. Only DXF supports --all-sheets."));
     }
     QTemporaryDir stage(target.absoluteDir().filePath(".graph3d-exchange-XXXXXX"));
     if (!stage.isValid()) { fileError(QStringLiteral("The output folder must exist and be writable.")); }
     const auto staged = stage.filePath(QStringLiteral("exchange.") + to);
     QJsonObject losses;
     QJsonArray notes;
-    if (step(to)) {
+    if (to == "stl" || to == "iges" || to == "igs") {
+        const auto model = openProject(input);
+        exportVisible(staged, model, to == "stl" ? ExchangeFormat::Stl : ExchangeFormat::Iges);
+        notes.append(to == "stl" ? "Binary triangle mesh. Interpret coordinates in millimetres. STL does not store units."
+                                : "IGES transfers visible solid geometry without the assembly hierarchy.");
+        notes.append("Keep the native project to edit features, variables, names, materials and variants.");
+    } else if (step(to)) {
         const auto model = openProject(input);
         exportVisible(staged, model, ExchangeFormat::Step);
         notes.append("STEP exports geometry, available assembly hierarchy, names and colors. "

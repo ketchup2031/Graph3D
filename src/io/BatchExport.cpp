@@ -2,6 +2,8 @@
 
 #include "drawing/Draft.h"
 #include "io/Exchange.h"
+#include "io/DraftIO.h"
+#include "io/ModelCheck.h"
 #include "io/FileIO.h"
 
 #include <Standard_Failure.hxx>
@@ -53,7 +55,7 @@ int selectedBody(const document::Document& model, int requested)
     return found;
 }
 
-QJsonObject publish(const ModelSource& source, QDir& directory, const QString& variant, const QString& folder, int bodyId)
+QJsonObject publish(const ModelSource& source, QDir& directory, const QString& variant, const QString& folder, int bodyId, BatchOptions options)
 {
     const auto destination = directory.filePath(folder);
     const QFileInfo target(destination);
@@ -61,7 +63,7 @@ QJsonObject publish(const ModelSource& source, QDir& directory, const QString& v
         fileError(QStringLiteral("Output folder already exists: %1").arg(destination));
     }
 
-    auto configured = source;
+    ModelSource configured{source.path, source.digest, source.document.workingCopy()};
     configured.document.selectVariant(variant.toStdString());
     const auto id = selectedBody(configured.document, bodyId);
     auto draft = drawing::newEskdDrawing();
@@ -78,27 +80,36 @@ QJsonObject publish(const ModelSource& source, QDir& directory, const QString& v
     drawing::exportDraftPdf(stage.filePath("drawing.pdf"), draft);
     exportStepBody(stage.filePath("model.step"), configured.document, id);
 
-    if (!directory.rename(QFileInfo(stage.path()).fileName(), folder)) {
-        fileError(QStringLiteral("Could not publish both outputs in %1.").arg(destination));
+    QJsonObject result{{"variant", variant}, {"body", id}, {"status", "exported"},
+        {"step", QDir(destination).filePath("model.step")}, {"pdf", QDir(destination).filePath("drawing.pdf")}};
+    if (options.stl) {
+        exportStlBody(stage.filePath("model.stl"), configured.document, id);
+        result.insert("stl", QDir(destination).filePath("model.stl"));
     }
-    return {{"variant", variant}, {"body", id}, {"status", "exported"},
-            {"step", QDir(destination).filePath("model.step")}, {"pdf", QDir(destination).filePath("drawing.pdf")}};
+    if (options.editableDrawing) {
+        // The staging directory and the destination are siblings. Relative links
+        // to the source file retain the same number of parent traversals.
+        saveDraft(stage.filePath("drawing.g3draw"), draft);
+        result.insert("drawing", QDir(destination).filePath("drawing.g3draw"));
+    }
+    if (options.verifyStep) {
+        const auto report = bodyReport(configured.document, id);
+        result.insert("source_geometry", report);
+        result.insert("step_check", checkStepTransfer(report, stage.filePath("model.step")));
+    }
+
+    if (!directory.rename(QFileInfo(stage.path()).fileName(), folder)) {
+        fileError(QStringLiteral("Could not publish the output set in %1.").arg(destination));
+    }
+    return result;
 }
 
 }  // namespace
 
 QJsonObject exportVariants(const ModelSource& source, const QString& path,
-                           QStringList variants, bool includeBase, int bodyId)
+                           QStringList variants, bool includeBase, int bodyId, BatchOptions options)
 {
-    if (variants.contains(QString{})) { fileError(QStringLiteral("Use --base to export the base model.")); }
-    if (variants.isEmpty() && !includeBase) {
-        for (const auto& [name, overrides] : source.document.configuration().variants) {
-            variants << QString::fromStdString(name);
-        }
-        includeBase = variants.isEmpty();
-    }
-    variants.removeDuplicates();
-    if (includeBase) { variants.prepend(QString{}); }
+    variants = variantSelection(source.document, std::move(variants), includeBase);
     const QFileInfo output(path);
     if (path.isEmpty() || !QDir().mkpath(output.absoluteFilePath()) || !QFileInfo(output.absoluteFilePath()).isDir()) {
         fileError(QStringLiteral("Could not create the output directory."));
@@ -109,7 +120,7 @@ QJsonObject exportVariants(const ModelSource& source, const QString& path,
     for (const auto& variant : variants) {
         const auto folder = QStringLiteral("%1-%2").arg(rows.size() + 1, 3, 10, QLatin1Char('0')).arg(variantFolder(variant));
         try {
-            rows.append(publish(source, directory, variant, folder, bodyId));
+            rows.append(publish(source, directory, variant, folder, bodyId, options));
             ++exported;
         } catch (const Standard_Failure& error) {
             rows.append(QJsonObject{{"variant", variant}, {"status", "failed"},

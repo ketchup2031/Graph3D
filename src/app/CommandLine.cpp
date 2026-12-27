@@ -1,6 +1,8 @@
 #include "io/BatchExport.h"
+#include "i18n/Language.h"
 #include "io/ConsoleOutput.h"
 #include "io/ExchangeReport.h"
+#include "io/ModelCheck.h"
 
 #include <Standard_Failure.hxx>
 
@@ -37,7 +39,7 @@ int main(int argc, char** argv)
     QCoreApplication::setApplicationVersion(GRAPH3D_VERSION);
     QCommandLineParser parser;
     parser.setApplicationDescription("Graph3D batch export and CAD exchange checks. Reports are JSON on stdout.");
-    parser.addPositionalArgument("command", "batch-export, exchange-export, or compare.");
+    parser.addPositionalArgument("command", "check, batch-export, exchange-export, or compare.");
     const auto help = parser.addHelpOption();
     const auto version = parser.addVersionOption();
     const QCommandLineOption input("input", "Input Graph3D project or drawing.", "path");
@@ -49,7 +51,11 @@ int main(int argc, char** argv)
     const QCommandLineOption reference("reference", "Reference STEP, DXF or DWG file.", "path");
     const QCommandLineOption received("received", "Returned STEP, DXF or DWG file.", "path");
     const QCommandLineOption tolerance("tolerance", "Absolute linear tolerance in millimetres.", "mm", "0.01");
-    parser.addOptions({input, destination, variant, base, body, allSheets, reference, received, tolerance});
+    const QCommandLineOption stl("stl", "Include a binary STL mesh in each exported set.");
+    const QCommandLineOption drawing("drawing", "Include an editable drawing linked to the source variant.");
+    const QCommandLineOption language("language", "Drawing caption language (en, ru, de, es).", "code", "en");
+    const QCommandLineOption verify("verify-step", "Read STEP back and check solid count, bounds and volume before publishing.");
+    parser.addOptions({input, destination, variant, base, body, allSheets, reference, received, tolerance, stl, drawing, verify, language});
 
     try {
         if (!parser.parse(app.arguments())) { throw std::invalid_argument(parser.errorText().toStdString()); }
@@ -70,16 +76,29 @@ int main(int argc, char** argv)
                 }
             }
         };
-        if (command == "batch-export") {
+        if (command != "batch-export") { rejectOptions({stl, drawing, verify, language}); }
+        const auto languageCode = parser.value(language);
+        if (!graph3d::supportedLanguage(languageCode)) {
+            throw std::invalid_argument("Use --language with en, ru, de or es.");
+        }
+        graph3d::InterfaceLanguage translator(languageCode);
+        if (languageCode != "en" && translator.isEmpty()) { throw std::runtime_error("Drawing language unavailable."); }
+        if (command == "batch-export" || command == "check") {
             rejectOptions({allSheets, reference, received, tolerance});
-            if (parser.value(input).isEmpty() || parser.value(destination).isEmpty()) {
-                throw std::invalid_argument("batch-export needs --input and --output.");
-            }
+            if (parser.value(input).isEmpty()) { throw std::invalid_argument("Provide --input with a Graph3D project."); }
+            if (command == "check") { rejectOptions({destination}); }
+            else if (parser.value(destination).isEmpty()) { throw std::invalid_argument("batch-export needs --output."); }
             bool validBody = false;
             const auto id = parser.isSet(body) ? parser.value(body).toInt(&validBody) : 0;
             if (parser.isSet(body) && (!validBody || id <= 0)) { throw std::invalid_argument("Body ID must be a positive integer."); }
-            result = graph3d::io::exportVariants(graph3d::io::openModelSource(parser.value(input)),
-                parser.value(destination), parser.values(variant), parser.isSet(base), id);
+            const auto source = graph3d::io::openModelSource(parser.value(input));
+            if (command == "check") {
+                result = graph3d::io::checkModel(source, parser.values(variant), parser.isSet(base), id);
+            } else {
+                result = graph3d::io::exportVariants(source, parser.value(destination), parser.values(variant),
+                    parser.isSet(base), id, {parser.isSet(stl), parser.isSet(drawing), parser.isSet(verify)});
+            }
+            if (command == "batch-export") { result.insert("language", languageCode); }
             status = result.value("failed").toInt() ? 2 : 0;
         } else if (command == "exchange-export") {
             rejectOptions({variant, base, body, reference, received, tolerance});

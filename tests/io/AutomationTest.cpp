@@ -3,6 +3,7 @@
 #include "io/Exchange.h"
 #include "io/FileIO.h"
 #include "io/ProjectIO.h"
+#include "io/ModelCheck.h"
 
 #include <BRepBndLib.hxx>
 #include <Bnd_Box.hxx>
@@ -63,6 +64,36 @@ bool finding(const QJsonObject& report, const QString& code)
 void batch(const QString& cli, const QString& source, const QDir& output)
 {
     const auto original = io::readFile(source);
+    const auto health = run(cli, {"check", "--input", source}, 0);
+    check(health.value("checked") == 3 && health.value("failed") == 0, "family check did not run all variants");
+    for (const auto& entry : health.value("variants").toArray()) {
+        const auto data = entry.toObject().value("bodies").toArray().at(0).toObject();
+        check(data.value("solid_count") == 1 && data.value("mass_kg").isNull()
+            && data.value("volume_mm3").toDouble() > 0 && data.value("area_mm2").toDouble() > 0,
+            "invalid computed dimensions or unknown density reported as zero");
+    }
+    const auto mixed = run(cli, {"check", "--input", source, "--variant", "Missing", "--variant", "Small",
+        "--variant", "Small", "--base"}, 2);
+    check(mixed.value("checked") == 3 && mixed.value("failed") == 1, "invalid, repeated or base variant selection");
+    check(run(cli, {"check", "--input", source, "--body", "1"}, 2).value("failed") == 3, "accepted a sketch as a solid");
+    check(run(cli, {"check", "--input", source, "--stl"}, 1).value("status") == "error", "accepted invalid options");
+    const auto extended = run(cli, {"batch-export", "--input", source, "--output", output.filePath("extended"),
+        "--variant", "Large", "--drawing", "--stl", "--verify-step", "--language", "ru"}, 0);
+    check(extended.value("language") == "ru", "localized export did not use the requested catalog");
+    check(run(cli, {"batch-export", "--input", source, "--output", output.filePath("bad-lang"),
+        "--language", "../unsupported"}, 1).value("status") == "error", "accepted an unknown language");
+    const auto row = extended.value("variants").toArray().at(0).toObject();
+    check(row.value("step_check").toObject().value("status") == "ok", "STEP was not read back");
+    check(!io::readStl(row.value("stl").toString()).vertices.empty(), "batch mesh was empty");
+    const auto editable = io::openDraft(row.value("drawing").toString());
+    check(editable.modelViews && editable.modelViews->variant == QString("Large")
+        && QFileInfo(editable.modelViews->sourcePath) == QFileInfo(source), "published drawing lost the pinned source");
+    auto changed = row.value("source_geometry").toObject();
+    changed.insert("volume_mm3", changed.value("volume_mm3").toDouble() + 10);
+    bool rejected = false;
+    try { io::checkStepTransfer(changed, row.value("step").toString()); }
+    catch (const std::exception&) { rejected = true; }
+    check(rejected, "STEP verification accepted a changed volume");
     const auto path = output.filePath("batch");
     const auto args = QStringList{"batch-export", "--input", source, "--output", path};
     const auto report = run(cli, args, 0);
@@ -115,6 +146,14 @@ void exchange(const QString& cli, const QDir& output)
         return step;
     };
     const auto original = save("control-plate", 30);
+    for (const auto& suffix : {QStringLiteral("stl"), QStringLiteral("igs")}) {
+        const auto target = output.filePath("control-plate." + suffix);
+        const auto args = QStringList{"exchange-export", "--input", output.filePath("control-plate.graph3d"), "--output", target};
+        check(run(cli, args, 0).value("status") == "exported", "extended exchange export failed");
+        if (suffix == "stl") { check(!io::readStl(target).vertices.empty(), "cannot read exported STL"); }
+        else { check(!io::readIges(target).IsNull(), "cannot read exported IGES"); }
+        check(run(cli, args, 1).value("status") == "error", "overwrote an exchange file");
+    }
     const auto altered = save("moved-hole", 55);
     const auto compare = [&](const QString& a, const QString& b, int exit) {
         return run(cli, {"compare", "--reference", a, "--received", b}, exit);

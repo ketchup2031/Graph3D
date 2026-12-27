@@ -51,7 +51,7 @@ qt_add_resources(graph3d_drawing drawing_fonts PREFIX "/" FILES
 set_target_properties(graph3d_drawing PROPERTIES CXX_EXTENSIONS OFF)
 target_link_libraries(graph3d_drawing PUBLIC graph3d_geometry Qt6::Gui PRIVATE TKHLR TKG3d TKTopAlgo TKGeomBase TKPrim TKBO)
 
-add_library(graph3d_io STATIC src/io/FileIO.cpp src/io/ProjectIO.cpp src/io/LinkedComponents.cpp src/io/PortableAssembly.cpp src/io/Exchange.cpp src/io/StructuredExchange.cpp src/io/DraftIO.cpp src/io/DxfIO.cpp src/io/DwgIO.cpp src/io/ModelViewsIO.cpp src/io/AssemblyDrawingIO.cpp src/io/SpecificationIO.cpp src/io/FlatDrawing.cpp src/io/BatchExport.cpp)
+add_library(graph3d_io STATIC src/io/FileIO.cpp src/io/ProjectIO.cpp src/io/LinkedComponents.cpp src/io/PortableAssembly.cpp src/io/Exchange.cpp src/io/StructuredExchange.cpp src/io/DraftIO.cpp src/io/DxfIO.cpp src/io/DwgIO.cpp src/io/ModelViewsIO.cpp src/io/AssemblyDrawingIO.cpp src/io/SpecificationIO.cpp src/io/FlatDrawing.cpp src/io/BatchExport.cpp src/io/ModelCheck.cpp)
 set_target_properties(graph3d_io PROPERTIES CXX_EXTENSIONS OFF)
 target_link_libraries(graph3d_io PUBLIC graph3d_document Qt6::Core
     PRIVATE graph3d_drawing TKDESTEP TKDEIGES TKDESTL TKXCAF TKLCAF TKXSBase TKMesh TKTopAlgo)
@@ -89,10 +89,14 @@ add_library(graph3d_ui STATIC src/gui/DocumentWindow.cpp src/gui/DocumentWindow.
 qt_add_resources(graph3d_ui start_examples PREFIX "/" FILES
     examples/flange.graph3d examples/stepped-bushing.graph3d examples/angle-bracket.graph3d
     examples/parametric-flange.graph3d examples/bushing-family.graph3d)
-qt_add_resources(graph3d_ui interface_language PREFIX "/" FILES
+add_library(graph3d_language STATIC src/i18n/Language.cpp)
+target_compile_features(graph3d_language PUBLIC cxx_std_20)
+target_include_directories(graph3d_language PUBLIC src)
+target_link_libraries(graph3d_language PUBLIC Qt6::Core)
+qt_add_resources(graph3d_language interface_language PREFIX "/" FILES
     resources/translations/ru.json resources/translations/de.json resources/translations/es.json)
 set_target_properties(graph3d_ui PROPERTIES AUTOMOC ON CXX_EXTENSIONS OFF)
-target_link_libraries(graph3d_ui PUBLIC Qt6::Widgets graph3d_document
+target_link_libraries(graph3d_ui PUBLIC Qt6::Widgets graph3d_document graph3d_language
     PRIVATE graph3d_model_tools graph3d_io graph3d_drawing Qt6::Network TKV3d TKOpenGl TKService)
 target_link_libraries(Graph3D PRIVATE graph3d_ui)
 
@@ -104,7 +108,7 @@ target_link_libraries(graph3d-mcp PRIVATE graph3d_model_tools graph3d_io Qt6::Gu
 add_executable(graph3d-cli src/app/CommandLine.cpp src/io/ExchangeReport.cpp)
 set_target_properties(graph3d-cli PROPERTIES CXX_EXTENSIONS OFF)
 target_compile_definitions(graph3d-cli PRIVATE GRAPH3D_VERSION="${PROJECT_VERSION}")
-target_link_libraries(graph3d-cli PRIVATE graph3d_io graph3d_drawing Qt6::Gui TKTopAlgo TKGeomBase TKBO)
+target_link_libraries(graph3d-cli PRIVATE graph3d_io graph3d_drawing graph3d_language Qt6::Gui TKTopAlgo TKGeomBase TKBO)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     include(GNUInstallDirs)
